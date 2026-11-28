@@ -524,6 +524,7 @@ function loadUserProfile(role) {
         S.engineer.accountingBasis = res.data.accounting_basis || 'cash';
         S.engineer.sharePartPrices = res.data.share_part_prices !== false;
         S.engineer.productEmails = res.data.product_emails !== false;
+        S.engineer.navApp = res.data.nav_app || 'ask';
         S.engineer.baseAddress = res.data.base_address || ''; S.engineer.baseLat = res.data.base_lat; S.engineer.baseLng = res.data.base_lng;
         if (S.engineer.baseLat === undefined) S.engineer.baseLat = null; if (S.engineer.baseLng === undefined) S.engineer.baseLng = null;
         S.engineer.idCard = res.data.id_card_number || S.engineer.idCard;
@@ -726,6 +727,7 @@ function loadEngineerData() {
           amt: j.price || 0, st: j.status || 'upcoming', mi: j.miles || 0,
           lat: (j.lat===null||j.lat===undefined)?null:Number(j.lat), lng: (j.lng===null||j.lng===undefined)?null:Number(j.lng), geoStatus: j.geo_status || '', geoLabel: j.geo_label || '',
           routeOrder: (j.route_order===null||j.route_order===undefined)?null:j.route_order, plannedArrival: j.planned_arrival || '', roadMiles: j.road_miles,
+          onWayAt: j.on_way_at || null, eta: j.eta || '', arrivedAt: j.arrived_at || null,
           type: j.source || 'direct', company: j.company_name || null, compRef: j.company_ref || '',
           expenses: [],
           parts: j.parts ? (typeof j.parts === 'string' ? JSON.parse(j.parts) : j.parts) : [],
@@ -2153,7 +2155,7 @@ function goBack(){if(S.prev){S.screen=S.prev;S.prev=null;render()}}
 function toast(t,m){var e=document.getElementById('toast');e.className='toast show '+t;e.innerHTML=(t==='success'?'✓ ':'! ')+esc(m);setTimeout(function(){e.className='toast'},2500)}
 function startRec(){S.voiceStep='recording';render();setTimeout(function(){S.voiceStep='processing';render()},3000);setTimeout(function(){S.voiceStep='parsed';render()},5000)}
 function findJob(id){var r=null;var sid=String(id);Object.keys(allJobs).forEach(function(d){allJobs[d].forEach(function(j){if(String(j.id)===sid){j._date=d;r=j}})});return r}
-function startJob(id){
+function startJob(id,eta){
   var j=findJob(id);if(!j)return;
   j.st='in_progress';
   toast('success','Job '+j.jobNum+' started — '+j.cust);
@@ -2170,7 +2172,7 @@ function startJob(id){
   if(j.fromMarketplace&&j._marketplaceId){
     var msg=messages.find(function(m){return m.marketJobId===j._marketplaceId});
     if(msg){
-      msg.thread.push({from:'me',text:'Hi '+j.cust.split(' ')[0]+', I\'m on my way to '+j.addr+' now. See you shortly!\n\n📞 Call me on '+S.engineer.phone+' if you need anything.',time:'Just now',photos:[]});
+      msg.thread.push({from:'me',text:'Hi '+j.cust.split(' ')[0]+', I\'m on my way to '+j.addr+' now.'+(eta?' I expect to arrive around '+eta+'.':' See you shortly!')+'\n\n📞 Call me on '+S.engineer.phone+' if you need anything.',time:'Just now',photos:[]});
       msg.lastTime='Just now';
     }
   }
@@ -2183,34 +2185,16 @@ function startJob(id){
         else console.log('Marketplace job set to in_progress — customer notified via realtime');
         // 3. AFTER in-app is confirmed, send email
         if(custEmail){
-          sendHomeLinqEmail(custEmail, 'Your Engineer is On the Way — '+engName, 'job_started', {
-            customer_name:(j.cust||'').split(' ')[0]||'Customer',
-            engineer_name:engName,
-            job_type:j.job||'Gas engineer service',
-            address:j.addr||'',
-            engineer_phone:S.engineer.phone||''
-          }, {reply_to:S.engineer.email||'', from_name:engName});
+          _onWayEmail(j,custEmail,engName,eta);
         }
       });
     }else if(custEmail){
       // Marketplace ID invalid but have email — send directly
-      sendHomeLinqEmail(custEmail, 'Your Engineer is On the Way — '+engName, 'job_started', {
-        customer_name:(j.cust||'').split(' ')[0]||'Customer',
-        engineer_name:engName,
-        job_type:j.job||'Gas engineer service',
-        address:j.addr||'',
-        engineer_phone:S.engineer.phone||''
-      }, {reply_to:S.engineer.email||'', from_name:engName});
+      _onWayEmail(j,custEmail,engName,eta);
     }
   }else if(custEmail){
     // Non-marketplace job — just send email directly
-    sendHomeLinqEmail(custEmail, 'Your Engineer is On the Way — '+engName, 'job_started', {
-      customer_name:(j.cust||'').split(' ')[0]||'Customer',
-      engineer_name:engName,
-      job_type:j.job||'Gas engineer service',
-      address:j.addr||'',
-      engineer_phone:S.engineer.phone||''
-    }, {reply_to:S.engineer.email||'', from_name:engName});
+    _onWayEmail(j,custEmail,engName,eta);
   }
 }
 function completeJob(id){
@@ -3152,10 +3136,22 @@ function finalizeCompletion(id,completionType,labourCharge,partsCost,diagnosis){
   // Revenue
   var netRevenue=isMarketplace?(invAmt-platformFee):invAmt;
   // === MILEAGE ===
-  var roundTripMiles=j.mi*2;
-  var newMileage={date:fmtDate(jobDate),cust:j.cust,from:'Home ('+S.engineer.postcode+')',to:j.addr,mi:j.mi,ret:j.mi};
-  mileageLog.unshift(newMileage);
-  if(currentUser)saveMileageToSupabase(newMileage);
+  var realMi=(j.roadMiles!==null&&j.roadMiles!==undefined&&j.roadMiles!=='')?Number(j.roadMiles):null;
+  var newMileage;
+  if(realMi!==null){
+    // Real road miles to this job (Navigate / route plan). The trip home is added once — after the day's last job.
+    newMileage={date:fmtDate(jobDate),cust:j.cust,from:j.navFrom||'Previous stop',to:j.addr,mi:realMi,ret:0};
+    var dayOpen=getJobs(j._date||S.selectedDate).filter(function(x){return x.id!==j.id&&(x.st==='upcoming'||x.st==='in_progress')});
+    if(!dayOpen.length&&_rtBase()&&j.lat!=null){
+      var nm=newMileage;
+      _rtCall('legs',{points:[{lat:j.lat,lng:j.lng},_rtBase()]}).then(function(r){if(r&&!r.error&&r.total_miles!=null)nm.ret=r.total_miles;mileageLog.unshift(nm);if(currentUser)saveMileageToSupabase(nm);setTimeout(booksRefresh,1500)})
+        .catch(function(){mileageLog.unshift(nm);if(currentUser)saveMileageToSupabase(nm)});
+      newMileage=null;
+    }
+  }else{
+    newMileage={date:fmtDate(jobDate),cust:j.cust,from:'Home (estimate)',to:j.addr,mi:j.mi,ret:j.mi};
+  }
+  if(newMileage){mileageLog.unshift(newMileage);if(currentUser)saveMileageToSupabase(newMileage)}
   setTimeout(booksRefresh,1500);
   // === CUSTOMER record ===
   var custRecord=customers.find(function(c){return c.name===j.cust});
@@ -7540,6 +7536,96 @@ function whatsNewCard(){
     '<details class="mt-8"><summary class="text-sm" style="cursor:pointer;color:var(--primary-dark)">Read it</summary><div class="text-sm mt-8">'+_wnRender(w.body)+'</div></details></div>';
 }
 
+// ===== R3: Navigate · arrival time to the customer · I've arrived · Running late =====
+var NAV_APPS={google:'Google Maps',waze:'Waze',apple:'Apple Maps'};
+function _navUrl(app,j){
+  var has=j.lat!=null&&j.lng!=null,ll=has?j.lat+','+j.lng:'',q=encodeURIComponent([j.houseNumber,j.addr,j.postcode].filter(Boolean).join(' '));
+  if(app==='waze')return 'https://waze.com/ul?'+(has?'ll='+ll:'q='+q)+'&navigate=yes';
+  if(app==='apple')return 'https://maps.apple.com/?daddr='+(has?ll:q)+'&dirflg=d';
+  return 'https://www.google.com/maps/dir/?api=1&destination='+(has?ll:q)+'&travelmode=driving';
+}
+function _navModal(html){
+  var m=document.getElementById('navModal');
+  if(!m){m=document.createElement('div');m.id='navModal';m.style.cssText='position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';document.body.appendChild(m)}
+  m.innerHTML='<div style="background:#fff;border-radius:16px;max-width:420px;width:100%;padding:20px;box-shadow:0 10px 30px rgba(0,0,0,.3)">'+html+'</div>';
+}
+function navClose(){var m=document.getElementById('navModal');if(m)m.parentNode.removeChild(m)}
+function _navButtons(j){
+  var pref=S.engineer.navApp&&NAV_APPS[S.engineer.navApp]?S.engineer.navApp:'',apps=pref?[pref]:['google','waze','apple'];
+  return apps.map(function(a,i){return '<a href="'+_navUrl(a,j)+'" target="_blank" rel="noopener" onclick="setTimeout(navClose,300)" class="btn '+(i===0?'btn-primary':'btn-secondary')+'" style="display:block;text-align:center;margin-top:8px;text-decoration:none">🧭 Open '+NAV_APPS[a]+'</a>'}).join('')+
+    (pref?'<div class="text-sm text-muted mt-8" style="text-align:center">Change your maps app in Settings</div>':'');
+}
+function _roundTo5(d){var m=d.getMinutes();d.setMinutes(Math.ceil(m/5)*5,0,0);return d}
+function _hhmm(d){return ('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)}
+// Where the engineer is now: phone location, else the last finished job today, else the start point
+function _navOrigin(j,cb){
+  var fallback=function(){
+    var done=_rtSorted(getJobs(j._date||S.selectedDate)).filter(function(x){return x.st==='completed'&&x.lat!=null});
+    var last=done.length?done[done.length-1]:null;
+    cb(last?{lat:last.lat,lng:last.lng,src:'last job'}:(_rtBase()?{lat:S.engineer.baseLat,lng:S.engineer.baseLng,src:'start point'}:null));
+  };
+  if(!navigator.geolocation){fallback();return}
+  var done=false,t=setTimeout(function(){if(!done){done=true;fallback()}},9000);
+  navigator.geolocation.getCurrentPosition(function(p){if(done)return;done=true;clearTimeout(t);cb({lat:p.coords.latitude,lng:p.coords.longitude,src:'here'})},function(){if(done)return;done=true;clearTimeout(t);fallback()},{enableHighAccuracy:false,timeout:8000,maximumAge:120000});
+}
+function rtNavigate(id){
+  var j=findJob(id);if(!j)return;
+  _navModal('<div class="fw-800" style="font-size:17px">🧭 Heading to '+esc(j.cust)+'</div><div class="text-sm text-muted mt-8">'+esc(j.addr||j.postcode||'')+'</div><div class="text-sm mt-16">⏳ Working out your arrival time…</div>');
+  var finish=function(eta,miles,from){
+    startJob(id,eta);
+    j.onWayAt=new Date().toISOString();j.eta=eta||'';
+    var upd={on_way_at:j.onWayAt,eta:eta||null,arrived_at:null};
+    if(miles!=null){j.roadMiles=miles;j.navFrom=from||'';upd.road_miles=miles}
+    if(/^[0-9a-f-]{36}$/i.test(String(j.id)))sb.from('jobs').update(upd).eq('id',j.id).then(function(r){if(r.error)console.log('on-way save:',r.error.message)});
+    var told=j.custEmail||j.fromMarketplace?(eta?'✓ '+esc(j.cust.split(' ')[0])+' has been told you\'ll arrive around <b>'+eta+'</b>':'✓ '+esc(j.cust.split(' ')[0])+' has been told you\'re on your way'):'⚠️ No email for this customer — they haven\'t been told you\'re on your way';
+    _navModal('<div class="fw-800" style="font-size:17px">🧭 Heading to '+esc(j.cust)+'</div><div class="text-sm text-muted mt-8">'+esc(j.addr||j.postcode||'')+'</div><div class="text-sm mt-16">'+told+'</div>'+_navButtons(j)+'<button class="btn btn-secondary" style="display:block;width:100%;margin-top:8px" onclick="navClose()">Close</button>');
+  };
+  var go=function(dest){
+    if(!dest){finish('');return}
+    _navOrigin(j,function(o){
+      if(!o){finish('');return}
+      _rtCall('legs',{points:[{lat:o.lat,lng:o.lng},dest]}).then(function(r){
+        if(!r||r.error||r.total_minutes==null){finish('');return}
+        finish(_hhmm(_roundTo5(new Date(Date.now()+(r.total_minutes+2)*60000))),r.total_miles,o.src==='here'?'Current location':o.src==='last job'?'Previous job':'Start point');
+      }).catch(function(){finish('')});
+    });
+  };
+  if(j.lat!=null)go({lat:j.lat,lng:j.lng});
+  else if(j.addr||j.postcode)_rtCall('geocode',{address:[j.houseNumber,j.addr].filter(Boolean).join(' '),postcode:j.postcode||'',job_id:/^[0-9a-f-]{36}$/i.test(String(j.id))?j.id:undefined}).then(function(g){if(g&&g.lat!=null){j.lat=g.lat;j.lng=g.lng;j.geoStatus=g.status;go({lat:g.lat,lng:g.lng})}else go(null)}).catch(function(){go(null)});
+  else go(null);
+}
+function rtReopenNav(id){var j=findJob(id);if(!j)return;_navModal('<div class="fw-800" style="font-size:17px">🧭 '+esc(j.cust)+'</div><div class="text-sm text-muted mt-8">'+esc(j.addr||'')+'</div>'+_navButtons(j)+'<button class="btn btn-secondary" style="display:block;width:100%;margin-top:8px" onclick="navClose()">Close</button>')}
+function rtArrived(id){
+  var j=findJob(id);if(!j)return;j.arrivedAt=new Date().toISOString();
+  if(/^[0-9a-f-]{36}$/i.test(String(j.id)))sb.from('jobs').update({arrived_at:j.arrivedAt}).eq('id',j.id).then(function(r){if(r.error)console.log('arrived save:',r.error.message)});
+  toast('success','Arrived at '+j.cust);render();
+}
+function rtLate(id){
+  var j=findJob(id);if(!j)return;
+  _navModal('<div class="fw-800" style="font-size:17px">⏱ Running late to '+esc(j.cust)+'</div><div class="text-sm text-muted mt-8">'+(j.eta?'They were told around '+esc(j.eta)+'. ':'')+'How long until you get there?</div>'+
+    [15,30,45,60].map(function(m){return '<button class="btn btn-secondary" style="display:block;width:100%;margin-top:8px" onclick="rtSendLate(\''+id+'\','+m+')">About '+m+' minutes</button>'}).join('')+
+    '<button class="btn btn-secondary" style="display:block;width:100%;margin-top:8px;opacity:.7" onclick="navClose()">Cancel</button>');
+}
+function rtSendLate(id,mins){
+  var j=findJob(id);if(!j)return;
+  var eta=_hhmm(_roundTo5(new Date(Date.now()+mins*60000))),first=(j.cust||'').split(' ')[0]||'there',engName=S.engineer.business||S.engineer.name||'Your engineer';
+  j.eta=eta;if(/^[0-9a-f-]{36}$/i.test(String(j.id)))sb.from('jobs').update({eta:eta}).eq('id',j.id).then(function(){});
+  var text='Hi '+first+', sorry — I\'m running a little late. I now expect to arrive around '+eta+'.'+(S.engineer.phone?'\n\nCall me on '+S.engineer.phone+' if you need anything.':'');
+  if(j.fromMarketplace&&j._marketplaceId){var msg=messages.find(function(m){return m.marketJobId===j._marketplaceId});if(msg){msg.thread.push({from:'me',text:text,time:'Just now',photos:[]});msg.lastTime='Just now'}}
+  if(j.custEmail)sendHomeLinqEmail(j.custEmail,'Running a little late — '+engName,'generic',{subject:'Your engineer is running a little late',message:text},{reply_to:S.engineer.email||'',from_name:engName});
+  navClose();toast(j.custEmail||j.fromMarketplace?'success':'warning',j.custEmail||j.fromMarketplace?first+' told: now around '+eta:'No email for this customer — call them to let them know');render();
+}
+function _onWayEmail(j,custEmail,engName,eta){
+  if(!custEmail)return;
+  if(eta){
+    var first=(j.cust||'').split(' ')[0]||'there';
+    sendHomeLinqEmail(custEmail,'Your engineer is on the way — arriving around '+eta,'generic',{subject:'Your engineer is on the way',
+      message:'Hi '+first+', '+engName+' is on the way to '+(j.addr||'your property')+' and expects to arrive around '+eta+'.\n\nJob: '+(j.job||'Gas engineer service')+(S.engineer.phone?'\nContact: '+S.engineer.phone:'')+'\n\nPlease make sure someone is in to let your engineer in.'},{reply_to:S.engineer.email||'',from_name:engName});
+  }else{
+    sendHomeLinqEmail(custEmail,'Your Engineer is On the Way — '+engName,'job_started',{customer_name:(j.cust||'').split(' ')[0]||'Customer',engineer_name:engName,job_type:j.job||'Gas engineer service',address:j.addr||'',engineer_phone:S.engineer.phone||''},{reply_to:S.engineer.email||'',from_name:engName});
+  }
+}
+
 // ===== ROUTE PLANNER (R1–R2): pins, real road miles, optimise the day =====
 var rtState={open:false,day:'',sig:'',cur:null,opt:null,busy:'',err:'',geoDone:{},map:null,baseBusy:false};
 function _rtCall(action,body){
@@ -8051,9 +8137,10 @@ function renderJobSlot(j){
   }else if(j.st==='diagnosed'){
     actions='<div class="badge badge-warning">🔍 Diagnosed</div><button class="btn btn-secondary btn-sm" style="margin-top:4px;font-size:11px" onclick="event.stopPropagation();showNeedsReturn(\''+j.id+'\')">📅 Book Return</button>';
   }else if(j.st==='in_progress'){
-    actions='<button class="btn btn-success btn-sm" onclick="event.stopPropagation();completeJob(\''+j.id+'\')">Complete Job</button>';
+    actions=(j.onWayAt&&!j.arrivedAt?'<div class="text-sm" style="color:var(--primary-dark);font-weight:700;margin-bottom:4px">🚐 On the way'+(j.eta?' · ETA '+esc(j.eta):'')+'</div><div class="flex gap-8" style="flex-wrap:wrap;justify-content:flex-end;margin-bottom:4px"><button class="btn btn-secondary btn-sm" onclick="event.stopPropagation();rtArrived(\''+j.id+'\')">📍 I\'ve arrived</button><button class="btn btn-secondary btn-sm" onclick="event.stopPropagation();rtLate(\''+j.id+'\')">⏱ Late</button><button class="btn btn-secondary btn-sm" title="Open directions again" onclick="event.stopPropagation();rtReopenNav(\''+j.id+'\')">🧭</button></div>':'')+
+      '<button class="btn btn-success btn-sm" onclick="event.stopPropagation();completeJob(\''+j.id+'\')">Complete Job</button>';
   }else{
-    actions='<button class="btn btn-secondary btn-sm" onclick="event.stopPropagation();startJob(\''+j.id+'\')">Start</button>';
+    actions='<button class="btn btn-primary btn-sm" onclick="event.stopPropagation();rtNavigate(\''+j.id+'\')">🧭 Navigate</button>'+(j.plannedArrival?'<div class="text-muted" style="font-size:11px;margin-top:4px;text-align:right">Planned '+esc(j.plannedArrival)+'</div>':'');
   }
   var priceDisplay=j.isReturnVisit?'Quote: £'+(j.quoteTotal||j.amt):'£'+j.amt;
   var platformInfo=j.platformFee?' <span style="font-size:10px;color:var(--muted)">(fee: £'+j.platformFee.toFixed(2)+')</span>':'';
@@ -9666,6 +9753,7 @@ function booksSaveSetting(field,val){
   sb.from('engineers').update(upd).eq('id',currentUser.id).then(function(res){
     if(res.error){toast('error','Could not save: '+res.error.message);return}
     if(field==='share_part_prices'){S.engineer.sharePartPrices=!!val;toast('success',val?'Sharing anonymous prices':'Not sharing your prices');render();return}
+    if(field==='nav_app'){S.engineer.navApp=val;toast('success','Navigation: '+(NAV_APPS[val]||'ask each time'));render();return}
     if(field==='product_emails'){S.engineer.productEmails=!!val;toast('success',val?'You\'ll get HomeLinq update emails':'Update emails turned off');render();return}
     S.engineer[field==='vehicle_method'?'vehicleMethod':'accountingBasis']=val;toast('success','Saved');booksRefresh();render();
   });
@@ -9823,6 +9911,8 @@ function _bkSettingsCard(){
     '<div class="card mb-16"><div class="card-title mb-8">🔩 Shared part prices</div><div class="text-sm text-muted mb-8">Add your part prices (no names, suppliers\' account numbers, customers or jobs) to anonymous price ranges, so every engineer can see what a part typically costs. A range only shows once 3 or more engineers have prices for that part number.</div>'+
     '<div class="flex gap-8"><button class="btn '+(S.engineer.sharePartPrices!==false?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'share_part_prices\',true)">Share anonymously</button><button class="btn '+(S.engineer.sharePartPrices===false?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'share_part_prices\',false)">Don\'t share</button></div></div>'+
     '<div class="card mb-16"><div class="card-title mb-8">🏠 Where your day starts and ends</div>'+_rtBaseCard('set-base-in')+'</div>'+
+    '<div class="card mb-16"><div class="card-title mb-8">🧭 Navigation app</div><div class="text-sm text-muted mb-8">Which app opens when you tap Navigate on a job.</div><div class="flex gap-8" style="flex-wrap:wrap">'+
+      [['google','Google Maps'],['waze','Waze'],['apple','Apple Maps'],['ask','Ask each time']].map(function(o){return '<button class="btn '+((S.engineer.navApp||'ask')===o[0]?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'nav_app\',\''+o[0]+'\')">'+o[1]+'</button>'}).join('')+'</div></div>'+
     '<div class="card mb-16"><div class="card-title mb-8">📣 HomeLinq update emails</div><div class="text-sm text-muted mb-8">A short email when we add something new to HomeLinq Pro — at most once a week. Emails about your jobs, invoices and account are always sent.</div>'+
     '<div class="flex gap-8"><button class="btn '+(S.engineer.productEmails!==false?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'product_emails\',true)">Send me updates</button><button class="btn '+(S.engineer.productEmails===false?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'product_emails\',false)">No thanks</button></div></div>';
 }

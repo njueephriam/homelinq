@@ -387,3 +387,14 @@ alter table public.route_usage enable row level security;
 -- bump_route_usage(uuid): service role only, 300 map requests per engineer per day.
 -- Edge function: supabase/functions/route (OpenRouteService at api.heigit.org — the old api.openrouteservice.org was shut down; secret ORS_API_KEY).
 -- Tested live: postcode + street lookups, wrong no-postcode guess flagged "check", optimise keeps arrival windows and flags stops that can't fit, per-leg miles.
+
+-- ============================================================
+-- Route planner R3–R4 (28 Nov 2026)  [migrations route_r3_on_way_arrived, route_r4_complete_job_real_miles, route_r4b_complete_job_estimate_zero]
+-- ============================================================
+alter table public.jobs add column if not exists on_way_at timestamptz;
+alter table public.jobs add column if not exists eta text;
+alter table public.jobs add column if not exists arrived_at timestamptz;
+-- complete_job(): mileage uses jobs.road_miles when known (from 'Previous stop', no return per job — the trip home is logged
+-- once after the day's last job by the app); otherwise the old estimate out-and-back, now using coalesce(nullif(estimated_miles,0), miles, 0)
+-- (estimated_miles defaults to 0, which previously stopped Moti-completed jobs logging any mileage).
+-- Tested (rolled back): road miles 12.3 out / 0 back · estimate 4 / 4 · no miles → no row.
