@@ -524,6 +524,8 @@ function loadUserProfile(role) {
         S.engineer.accountingBasis = res.data.accounting_basis || 'cash';
         S.engineer.sharePartPrices = res.data.share_part_prices !== false;
         S.engineer.productEmails = res.data.product_emails !== false;
+        S.engineer.baseAddress = res.data.base_address || ''; S.engineer.baseLat = res.data.base_lat; S.engineer.baseLng = res.data.base_lng;
+        if (S.engineer.baseLat === undefined) S.engineer.baseLat = null; if (S.engineer.baseLng === undefined) S.engineer.baseLng = null;
         S.engineer.idCard = res.data.id_card_number || S.engineer.idCard;
         S.engineer.standardRate = res.data.standard_rate || CALLOUT_STANDARD;
         S.engineer.emergencyRate = res.data.emergency_rate || CALLOUT_OOH;
@@ -722,6 +724,8 @@ function loadEngineerData() {
           addr: j.address || '', postcode: j.postcode || '', houseNumber: j.house_number || '',
           job: j.description || '', dur: j.estimated_duration || '1hr',
           amt: j.price || 0, st: j.status || 'upcoming', mi: j.miles || 0,
+          lat: (j.lat===null||j.lat===undefined)?null:Number(j.lat), lng: (j.lng===null||j.lng===undefined)?null:Number(j.lng), geoStatus: j.geo_status || '', geoLabel: j.geo_label || '',
+          routeOrder: (j.route_order===null||j.route_order===undefined)?null:j.route_order, plannedArrival: j.planned_arrival || '', roadMiles: j.road_miles,
           type: j.source || 'direct', company: j.company_name || null, compRef: j.company_ref || '',
           expenses: [],
           parts: j.parts ? (typeof j.parts === 'string' ? JSON.parse(j.parts) : j.parts) : [],
@@ -7424,7 +7428,7 @@ function skipOnboarding(){
 function render(){var a=document.getElementById('app');if(S.screen==='login'&&!isPWA){a.innerHTML=pgLogin();return}if(S.screen==='engVerify'){a.innerHTML=pgEngVerify();return}if(S.screen==='login'&&isPWA&&currentUser){S.screen='jobsheet'}if(S.screen==='login'&&isPWA&&!currentUser){a.innerHTML=pgLogin();return}
   if(S.role==='customer'){a.innerHTML='<div class="cust-app">'+custTopbar()+'<div style="padding:64px 16px 84px;max-width:480px;margin:0 auto">'+page()+'</div>'+custBottomNav()+custMenuOverlay()+'</div>';scheduleOfflineSave();return}
   a.innerHTML=mobileTop()+'<div class="app-shell">'+sidebar()+'<div class="main">'+stripeBanner()+page()+'</div></div>'+bottomNav()+(wiz.open?renderWizard():'');
-  partsWarm();whatsNewWarm();
+  partsWarm();whatsNewWarm();setTimeout(rtAfterRender,0);
   // Post-render hooks — sync minimal data to localStorage for standalone chat PWA (strip PII)
   try{var _sharedCusts=customers.map(function(c){return{id:c.id,name:c.name,boiler:c.boiler}});localStorage.setItem('homelinq_shared_data',JSON.stringify({engineer:{name:S.engineer.name,gasSafe:S.engineer.gasSafe,business:S.engineer.business},customers:_sharedCusts,faultChatLearned:faultChatLearned}))}catch(e){}
   scheduleOfflineSave();
@@ -7534,6 +7538,159 @@ function whatsNewCard(){
   var w=whatsNew.item;if(!w||_wnSeen()===w.id)return '';
   return '<div class="card mb-16" style="border-color:rgba(13,148,136,.35);background:var(--primary-light)"><div class="flex-between" style="gap:10px;align-items:flex-start"><div><div class="fw-800" style="color:var(--primary-dark)">📣 What\'s new</div><div class="text-sm fw-700 mt-8">'+esc(w.subject)+'</div></div><button class="btn btn-secondary btn-sm" onclick="whatsNewDismiss()">Got it</button></div>'+
     '<details class="mt-8"><summary class="text-sm" style="cursor:pointer;color:var(--primary-dark)">Read it</summary><div class="text-sm mt-8">'+_wnRender(w.body)+'</div></details></div>';
+}
+
+// ===== ROUTE PLANNER (R1–R2): pins, real road miles, optimise the day =====
+var rtState={open:false,day:'',sig:'',cur:null,opt:null,busy:'',err:'',geoDone:{},map:null,baseBusy:false};
+function _rtCall(action,body){
+  return sb.auth.getSession().then(function(sr){
+    var token=(sr.data&&sr.data.session)?sr.data.session.access_token:'';
+    var b=body||{};b.action=action;
+    return fetch(STRIPE_EDGE_URL+'/route',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token,'apikey':SUPABASE_KEY},body:JSON.stringify(b)}).then(function(r){return r.json()});
+  });
+}
+function _rtBase(){var e=S.engineer;return (e.baseLat!=null&&e.baseLng!=null)?{lat:e.baseLat,lng:e.baseLng}:null}
+function _rtDurMin(d){var s=String(d||'').toLowerCase(),m=0,h=/([\d.]+)\s*h/.exec(s),mm=/(\d+)\s*m(?!i)/.exec(s);if(h)m+=parseFloat(h[1])*60;if(mm)m+=parseInt(mm[1],10);if(!h&&!mm&&/^\d+(\.\d+)?$/.test(s))m=parseFloat(s)*60;return Math.max(15,Math.min(480,Math.round(m)||60))}
+function _rtSorted(jobs){var c=jobs.slice();if(c.some(function(j){return j.routeOrder!=null}))c.sort(function(a,b){var x=a.routeOrder==null?999:a.routeOrder,y=b.routeOrder==null?999:b.routeOrder;return x-y||String(a.time).localeCompare(String(b.time))});else c.sort(function(a,b){return String(a.time).localeCompare(String(b.time))});return c}
+function _rtActive(jobs){return jobs.filter(function(j){return j.st!=='cancelled'})}
+// Settings + Route section: save where the day starts and ends
+function rtSaveBase(inputId){
+  var el=document.getElementById(inputId);var v=el?String(el.value||'').trim():'';
+  if(!v){toast('error','Type your start address or postcode');return}
+  rtState.baseBusy=true;render();
+  _rtCall('geocode',{address:v,base:true}).then(function(g){
+    rtState.baseBusy=false;
+    if(!g||g.error||g.status==='failed'){toast('error',(g&&g.error)||'Couldn\'t find that address — try including the postcode');render();return}
+    S.engineer.baseAddress=v;S.engineer.baseLat=g.lat;S.engineer.baseLng=g.lng;rtState.sig='';rtState.opt=null;
+    toast('success','Start point saved'+(g.status!=='ok'?' (approximate — '+(g.label||'')+')':''));render();
+  }).catch(function(){rtState.baseBusy=false;toast('error','Couldn\'t reach the map service — try again');render()});
+}
+function _rtBaseCard(id){
+  var e=S.engineer;
+  return '<div class="text-sm text-muted mb-8">Where your day starts and ends (home or yard). Used for routes and real road miles — only the location is sent to the map service.</div>'+
+    (e.baseAddress?'<div class="text-sm mb-8">📍 <b>'+esc(e.baseAddress)+'</b></div>':'')+
+    '<div class="flex gap-8" style="flex-wrap:wrap"><input id="'+id+'" class="input" placeholder="e.g. 12 High Street, M28 2RR" value="'+esc(e.baseAddress||'')+'" style="flex:1;min-width:200px"><button class="btn btn-primary btn-sm" '+(rtState.baseBusy?'disabled ':'')+'onclick="rtSaveBase(\''+id+'\')">'+(rtState.baseBusy?'Saving…':'Save')+'</button></div>';
+}
+// Place any jobs that don't have a pin yet (one at a time, saved on the job)
+function rtGeocodeDay(jobs){
+  var todo=jobs.filter(function(j){return j.lat==null&&!rtState.geoDone[j.id]&&(j.addr||j.postcode)&&/^[0-9a-f-]{36}$/i.test(String(j.id))});
+  if(!todo.length||rtState.busy)return;
+  rtState.busy='geo';render();
+  var i=0;
+  (function next(){
+    if(i>=todo.length){rtState.busy='';rtState.sig='';render();return}
+    var j=todo[i++];rtState.geoDone[j.id]=1;
+    _rtCall('geocode',{address:[j.houseNumber,j.addr].filter(Boolean).join(' '),postcode:j.postcode||'',job_id:j.id}).then(function(g){
+      if(g&&g.lat!=null){j.lat=g.lat;j.lng=g.lng;j.geoStatus=g.status;j.geoLabel=g.label||''}else{j.geoStatus='failed'}
+      next();
+    }).catch(function(){next()});
+  })();
+}
+// Drive for the current order (home → jobs → home)
+function rtCurrent(jobs){
+  var base=_rtBase(),pinned=_rtSorted(jobs).filter(function(j){return j.lat!=null});
+  var pts=[];if(base)pts.push(base);pinned.forEach(function(j){pts.push({lat:j.lat,lng:j.lng})});if(base&&pinned.length)pts.push(base);
+  var sig=S.selectedDate+'|'+pts.map(function(p){return p.lat.toFixed(4)+','+p.lng.toFixed(4)}).join(';');
+  if(pts.length<2||rtState.sig===sig||rtState.busy)return;
+  rtState.sig=sig;rtState.busy='cur';rtState.err='';
+  _rtCall('legs',{points:pts}).then(function(r){rtState.busy='';if(r&&!r.error){rtState.cur=r;rtState.cur.ids=pinned.map(function(j){return j.id})}else rtState.err=(r&&r.error)||'';render()})
+    .catch(function(){rtState.busy='';rtState.err='Couldn\'t reach the map service.';render()});
+}
+function rtOptimise(){
+  var jobs=_rtActive(getJobs(S.selectedDate)).filter(function(j){return j.lat!=null&&j.st!=='completed'}),base=_rtBase();
+  if(!jobs.length){toast('error','No jobs on the map to plan yet');return}
+  rtState.busy='opt';rtState.err='';render();
+  _rtCall('optimise',{start:base,end:base,day_start:'07:00',day_end:'20:00',stops:jobs.map(function(j){return {id:j.id,lat:j.lat,lng:j.lng,from:j.time&&j.time!=='TBD'?j.time:'',to:j.timeTo||'',service_min:_rtDurMin(j.dur)}})}).then(function(r){
+    rtState.busy='';if(!r||r.error){rtState.err=(r&&r.error)||'Couldn\'t plan the route.';render();return}
+    rtState.opt=r;rtState.opt.day=S.selectedDate;render();
+  }).catch(function(){rtState.busy='';rtState.err='Couldn\'t reach the map service.';render()});
+}
+function rtUseOrder(){
+  var o=rtState.opt;if(!o||o.day!==S.selectedDate)return;
+  var jobs=getJobs(S.selectedDate);
+  o.order.forEach(function(st,i){
+    var j=jobs.find(function(x){return x.id===st.id});if(!j)return;
+    j.routeOrder=i+1;j.plannedArrival=st.arrive;j.roadMiles=st.miles;
+    if(/^[0-9a-f-]{36}$/i.test(String(j.id)))sb.from('jobs').update({route_order:i+1,planned_arrival:st.arrive,road_miles:st.miles}).eq('id',j.id).then(function(res){if(res.error)console.log('route order save:',res.error.message)});
+  });
+  rtState.sig='';toast('success','Day put in route order — '+o.total_miles+' miles of driving');render();
+}
+function _rtFmtMin(m){m=Math.round(m||0);return m>=60?Math.floor(m/60)+'h '+(m%60)+'m':m+' min'}
+function routeSection(dayJobs){
+  var jobs=_rtActive(dayJobs),base=_rtBase(),open=rtState.open;
+  var pinned=jobs.filter(function(j){return j.lat!=null}),noPin=jobs.filter(function(j){return j.lat==null});
+  var cur=rtState.cur&&rtState.sig.indexOf(S.selectedDate+'|')===0?rtState.cur:null;
+  var badge=jobs.length?(cur?cur.total_miles+' mi · '+_rtFmtMin(cur.total_minutes)+' driving':pinned.length+'/'+jobs.length+' on map'):'No jobs';
+  var h='<div class="card mb-24"><div class="collapse-header" onclick="rtState.open=!rtState.open;render()"><div style="display:flex;align-items:center;gap:10px"><div class="card-title">🗺️ Route &amp; map</div><span class="badge badge-neutral">'+badge+'</span></div><span class="collapse-arrow'+(open?' open':'')+'">▼</span></div>';
+  if(!open)return h+'</div>';
+  h+='<div style="padding:0 16px 16px">';
+  if(!base)h+='<div class="card mb-16" style="background:var(--bg)"><div class="fw-700 mb-8">Where does your day start?</div>'+_rtBaseCard('rt-base-in')+'</div>';
+  if(!jobs.length)return h+'<div class="text-sm text-muted">No jobs on this day.</div></div></div>';
+  if(rtState.busy==='geo')h+='<div class="text-sm text-muted mb-8">📍 Placing jobs on the map…</div>';
+  h+='<div id="rt-map" style="height:320px;border-radius:12px;border:1px solid var(--border);margin-bottom:12px;background:#E5E7EB"></div>';
+  if(noPin.length&&rtState.busy!=='geo')h+='<div class="text-sm mb-8" style="color:var(--warning)">📍? '+noPin.length+' job'+(noPin.length>1?'s':'')+' couldn\'t be placed — add the postcode to '+noPin.map(function(j){return esc(j.cust)}).join(', ')+'.</div>';
+  var checks=pinned.filter(function(j){return j.geoStatus==='check'});
+  if(checks.length)h+='<div class="text-sm mb-8" style="color:var(--warning)">⚠️ Check '+(checks.length>1?'these pins':'this pin')+' (no postcode): '+checks.map(function(j){return esc(j.cust)+' → '+esc(j.geoLabel||'?')}).join(' · ')+'</div>';
+  if(rtState.err)h+='<div class="text-sm mb-8" style="color:var(--danger)">'+esc(rtState.err)+'</div>';
+  if(cur)h+='<div class="text-sm mb-12">Current order: <b>'+cur.total_miles+' miles</b> · '+_rtFmtMin(cur.total_minutes)+' driving'+(base?' (from and back to your start point)':'')+'</div>';
+  h+='<div class="flex gap-8 mb-12" style="flex-wrap:wrap"><button class="btn btn-primary btn-sm" '+(rtState.busy?'disabled ':'')+'onclick="rtOptimise()">'+(rtState.busy==='opt'?'Working it out…':'⚡ Optimise my day')+'</button></div>';
+  var o=rtState.opt&&rtState.opt.day===S.selectedDate?rtState.opt:null;
+  if(o){
+    var saved=cur?cur.total_miles-o.total_miles:0;
+    h+='<div class="card" style="background:var(--primary-light);border-color:rgba(13,148,136,.3)"><div class="fw-800 mb-8">Suggested route'+(saved>0.5?' — saves '+saved.toFixed(1)+' miles':'')+'</div>'+
+      '<div class="text-sm mb-8">Leave '+(o.leave_at||'—')+' · '+o.order.length+' stop'+(o.order.length!==1?'s':'')+' · <b>'+o.total_miles+' miles</b> · '+_rtFmtMin(o.total_minutes)+' driving · home by '+o.home_by+'</div>';
+    o.order.forEach(function(st,i){var j=jobs.find(function(x){return x.id===st.id});if(!j)return;
+      h+='<div class="text-sm" style="padding:6px 0;border-top:1px solid rgba(0,0,0,.06)"><b>'+(i+1)+'. '+st.arrive+'</b> — '+esc(j.cust)+' <span class="text-muted">· '+esc(j.addr||j.postcode||'')+' · '+st.miles+' mi, '+st.drive_minutes+' min drive'+(st.wait_minutes>=20?' · '+_rtFmtMin(st.wait_minutes)+' free before':'')+'</span>'+(st.late?' <span style="color:var(--danger)">⚠️ after their window</span>':'')+'</div>';
+    });
+    if(o.unassigned&&o.unassigned.length)h+='<div class="text-sm mt-8" style="color:var(--danger)">⚠️ Can\'t fit in their arrival window: '+o.unassigned.map(function(id){var j=jobs.find(function(x){return x.id===id});return j?esc(j.cust):''}).join(', ')+' — move the time or the day.</div>';
+    h+='<div class="text-sm text-muted mt-8">Arrival windows are kept as booked — this only changes the order you do them in.</div><button class="btn btn-primary btn-sm mt-8" onclick="rtUseOrder()">✓ Use this order</button></div>';
+  }
+  return h+'</div></div>';
+}
+// Map (Leaflet, loaded only when the Route section is opened)
+var _rtLeafletState=0,_rtLeafletWait=[];
+function _rtLoadLeaflet(cb){
+  if(window.L){cb();return}_rtLeafletWait.push(cb);if(_rtLeafletState)return;_rtLeafletState=1;
+  var css=document.createElement('link');css.rel='stylesheet';css.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';document.head.appendChild(css);
+  var s=document.createElement('script');s.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+  s.onload=function(){var w=_rtLeafletWait;_rtLeafletWait=[];w.forEach(function(f){f()})};s.onerror=function(){_rtLeafletState=0;rtState.err='The map couldn\'t load — check your connection.'};
+  document.head.appendChild(s);
+}
+function _rtPin(label,color){return L.divIcon({className:'',html:'<div style="background:'+color+';color:#fff;width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)">'+label+'</div>',iconSize:[26,26],iconAnchor:[13,13]})}
+function rtDrawMap(){
+  var el=document.getElementById('rt-map');
+  if(rtState.map){try{rtState.map.remove()}catch(e){}rtState.map=null}
+  if(!el)return;
+  _rtLoadLeaflet(function(){
+    var el2=document.getElementById('rt-map');if(!el2||el2._rtDone)return;el2._rtDone=1;
+    var jobs=_rtActive(getJobs(S.selectedDate)),base=_rtBase(),o=rtState.opt&&rtState.opt.day===S.selectedDate?rtState.opt:null;
+    var m=L.map(el2,{scrollWheelZoom:false});rtState.map=m;
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:18,attribution:'&copy; OpenStreetMap contributors'}).addTo(m);
+    var pts=[];
+    if(base){L.marker([base.lat,base.lng],{icon:_rtPin('🏠','#334155')}).addTo(m).bindPopup('Start / finish');pts.push([base.lat,base.lng])}
+    var ordered=o?o.order.map(function(st){return jobs.find(function(j){return j.id===st.id})}).filter(Boolean):_rtSorted(jobs);
+    ordered.filter(function(j){return j.lat!=null}).forEach(function(j,i){
+      L.marker([j.lat,j.lng],{icon:_rtPin(i+1,j.geoStatus==='check'?'#D97706':'#0D9488')}).addTo(m).bindPopup('<b>'+esc(j.cust)+'</b><br>'+esc(j.addr||'')+'<br>'+esc(j.time||'')+(j.timeTo?'–'+esc(j.timeTo):''));pts.push([j.lat,j.lng]);
+    });
+    var line=(o&&o.line)||(rtState.cur&&rtState.sig.indexOf(S.selectedDate+'|')===0?rtState.cur.line:null);
+    if(line&&line.length)L.polyline(line,{color:'#0D9488',weight:4,opacity:.8}).addTo(m);
+    if(pts.length>1)m.fitBounds(pts,{padding:[30,30]});else if(pts.length)m.setView(pts[0],13);else m.setView([53.48,-2.24],10);
+  });
+}
+// Called after every render while on the Job Sheet with the Route section open
+function rtAfterRender(){
+  if(S.screen!=='jobsheet'||!rtState.open||!currentUser)return;
+  var jobs=_rtActive(getJobs(S.selectedDate));
+  rtGeocodeDay(jobs);rtCurrent(jobs);
+  setTimeout(rtDrawMap,0);
+}
+// Add Job: real road miles from the start point once an address is chosen
+function rtEstimateMiles(addr,cb){
+  var base=_rtBase();if(!base||!addr){cb(null);return}
+  _rtCall('geocode',{address:addr}).then(function(g){
+    if(!g||g.lat==null){cb(null);return}
+    return _rtCall('legs',{points:[base,{lat:g.lat,lng:g.lng}]}).then(function(r){cb(r&&!r.error?r.total_miles:null)});
+  }).catch(function(){cb(null)});
 }
 
 // ===== PHASE 3: parts & prices (own trade prices from receipts + anonymous shared ranges) =====
@@ -8079,13 +8236,14 @@ function pgJobSheet(){
     calToggleHTML+
     '<div class="stats-grid"><div class="card stat-card"><div class="stat-label">Jobs '+(isToday?'Today':fmtDateShort(selDate))+'</div><div class="stat-value">'+(dayJobs.length?done+'/'+dayJobs.length:'0')+'</div>'+(dayJobs.length?'<div class="text-sm mt-8"><span style="color:var(--purple)">'+companyJobs+' company</span> · <span style="color:var(--blue)">'+directJobs+' direct</span></div>':'')+'</div>'+
     '<div class="card stat-card"><div class="stat-label">Revenue</div><div class="stat-value">£'+dayRev+'</div>'+(dayExp>0?'<div class="stat-change up">+ £'+dayExp.toFixed(2)+' expenses</div>':'')+'</div>'+
-    '<div class="card stat-card"><div class="stat-label">Est. Miles</div><div class="stat-value">'+dayMi.toFixed(1)+'</div><div class="stat-change">Auto-calculated</div></div>'+
+    (rtState.cur&&rtState.sig.indexOf(selDate+'|')===0?'<div class="card stat-card"><div class="stat-label">Road Miles</div><div class="stat-value">'+rtState.cur.total_miles+'</div><div class="stat-change">'+_rtFmtMin(rtState.cur.total_minutes)+' driving (route)</div></div>':'<div class="card stat-card"><div class="stat-label">Est. Miles</div><div class="stat-value">'+dayMi.toFixed(1)+'</div><div class="stat-change">'+(S.engineer.baseLat!=null?'Open 🗺️ Route for real miles':'Rough estimate')+'</div></div>')+
     '<div class="card stat-card"><div class="stat-label">Month Total</div><div class="stat-value">'+Object.keys(allJobs).filter(function(k){return k.startsWith(selDate.substring(0,7))}).reduce(function(s,k){return s+allJobs[k].length},0)+'</div><div class="stat-change">jobs in '+(['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][parseInt(selDate.substring(5,7))-1])+'</div></div></div>'+
     renderMarketplaceNotifs()+
     renderNotepad()+
     genExpSection+
+    routeSection(dayJobs)+
     '<div class="card mb-24"><div class="card-header"><div class="card-title">'+(isToday?'Today':dateLabel)+' — '+dayJobs.length+' job'+(dayJobs.length!==1?'s':'')+'</div></div>'+
-    (dayJobs.length?dayJobs.map(function(j){return renderJobSlot(j)}).join(''):'<div class="text-center text-muted" style="padding:32px"><div style="font-size:36px;margin-bottom:12px">📋</div><div class="fw-700">No jobs scheduled</div><div class="text-sm mt-8">Click "+ Add Job" to schedule work for this day.</div></div>')+'</div>';
+    (dayJobs.length?_rtSorted(dayJobs).map(function(j){return renderJobSlot(j)}).join(''):'<div class="text-center text-muted" style="padding:32px"><div style="font-size:36px;margin-bottom:12px">📋</div><div class="fw-700">No jobs scheduled</div><div class="text-sm mt-8">Click "+ Add Job" to schedule work for this day.</div></div>')+'</div>';
 }
 
 // ===== ADD JOB =====
@@ -8099,6 +8257,16 @@ function toggleCompanyFields(){
 function autoCalcMiles(){
   var addr=document.getElementById('nj-addr').value;
   var miField=document.getElementById('nj-mi');
+  if(addr&&miField&&!miField.dataset.manual&&S.engineer.baseLat!=null){
+    var lbl0=document.getElementById('nj-mi-note');if(lbl0)lbl0.textContent='Working out road miles…';
+    rtEstimateMiles(addr,function(mi){
+      var f=document.getElementById('nj-mi'),l=document.getElementById('nj-mi-note');
+      if(!f||f.dataset.manual)return;
+      if(mi!=null){f.value=mi.toFixed(1);if(l)l.textContent='Road miles from your start point (one way)'}
+      else{f.value=estimateMiles(addr).toFixed(1);if(l)l.textContent='Rough estimate — couldn\'t place that address'}
+    });
+    return;
+  }
   if(addr&&miField&&!miField.dataset.manual){
     miField.value=estimateMiles(addr).toFixed(1);
     var lbl=document.getElementById('nj-mi-note');
@@ -9654,6 +9822,7 @@ function _bkSettingsCard(){
     '<div class="flex gap-8">'+opt('accounting_basis','cash',ab,'Cash basis')+opt('accounting_basis','accruals',ab,'Accruals')+'</div></div>'+
     '<div class="card mb-16"><div class="card-title mb-8">🔩 Shared part prices</div><div class="text-sm text-muted mb-8">Add your part prices (no names, suppliers\' account numbers, customers or jobs) to anonymous price ranges, so every engineer can see what a part typically costs. A range only shows once 3 or more engineers have prices for that part number.</div>'+
     '<div class="flex gap-8"><button class="btn '+(S.engineer.sharePartPrices!==false?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'share_part_prices\',true)">Share anonymously</button><button class="btn '+(S.engineer.sharePartPrices===false?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'share_part_prices\',false)">Don\'t share</button></div></div>'+
+    '<div class="card mb-16"><div class="card-title mb-8">🏠 Where your day starts and ends</div>'+_rtBaseCard('set-base-in')+'</div>'+
     '<div class="card mb-16"><div class="card-title mb-8">📣 HomeLinq update emails</div><div class="text-sm text-muted mb-8">A short email when we add something new to HomeLinq Pro — at most once a week. Emails about your jobs, invoices and account are always sent.</div>'+
     '<div class="flex gap-8"><button class="btn '+(S.engineer.productEmails!==false?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'product_emails\',true)">Send me updates</button><button class="btn '+(S.engineer.productEmails===false?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'product_emails\',false)">No thanks</button></div></div>';
 }

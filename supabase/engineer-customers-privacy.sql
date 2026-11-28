@@ -364,3 +364,26 @@ revoke execute on function public.unsubscribe_product_emails(uuid) from public, 
 -- Edge function: supabase/functions/send-update (admin-only send; one-click unsubscribe link). Tested: non-admin 403, bad unsubscribe link handled.
 -- Data fix (28 Nov 2026): Spencer's 1,387 imported invoices marked paid on their invoice date
 --   (paid_reference = 'Imported - assumed paid (old system had no payment status)'); his file had no payment status.
+
+-- ============================================================
+-- Route planner R1–R2 (28 Nov 2026)  [migrations route_r1_coordinates_and_base, route_r1b_geo_label, route_r2_job_route_order]
+-- ============================================================
+alter table public.jobs add column if not exists lat double precision;
+alter table public.jobs add column if not exists lng double precision;
+alter table public.jobs add column if not exists geo_status text;   -- ok | approx | check | failed | manual
+alter table public.jobs add column if not exists geo_label text;
+alter table public.jobs add column if not exists road_miles numeric;
+alter table public.jobs add column if not exists route_order int;
+alter table public.jobs add column if not exists planned_arrival text;
+alter table public.engineer_customers add column if not exists lat double precision;
+alter table public.engineer_customers add column if not exists lng double precision;
+alter table public.engineers add column if not exists base_address text;
+alter table public.engineers add column if not exists base_postcode text;
+alter table public.engineers add column if not exists base_lat double precision;
+alter table public.engineers add column if not exists base_lng double precision;
+alter table public.engineers add column if not exists nav_app text;      -- google | waze | apple | ask (R3)
+create table if not exists public.route_usage (engineer_id uuid not null references auth.users(id) on delete cascade, day date not null default current_date, calls int not null default 0, primary key (engineer_id, day));
+alter table public.route_usage enable row level security;
+-- bump_route_usage(uuid): service role only, 300 map requests per engineer per day.
+-- Edge function: supabase/functions/route (OpenRouteService at api.heigit.org — the old api.openrouteservice.org was shut down; secret ORS_API_KEY).
+-- Tested live: postcode + street lookups, wrong no-postcode guess flagged "check", optimise keeps arrival windows and flags stops that can't fit, per-leg miles.
