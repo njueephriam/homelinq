@@ -711,6 +711,106 @@ function renderLogin(err) {
   if (emailInput) emailInput.focus();
 }
 
+
+// ===== PRODUCT UPDATES ("What's new" emails to engineers) =====
+var upd = { list: null, sel: null, recipients: null, busy: false, msg: '', err: '' };
+function _uEsc(s) { return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+// Same rules as the email: blank line = paragraph, "- " lines = bullets, **bold**
+function updRenderBody(body) {
+  var inline = function (t) { return _uEsc(t).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>'); };
+  var blocks = String(body || '').replace(/\r/g, '').split(/\n\s*\n/), out = '';
+  for (var i = 0; i < blocks.length; i++) {
+    var lines = blocks[i].split('\n').map(function (l) { return l.replace(/^\s+|\s+$/g, ''); }).filter(function (l) { return l; });
+    if (!lines.length) continue;
+    var allB = true; for (var j = 0; j < lines.length; j++) if (!/^[-•]\s+/.test(lines[j])) allB = false;
+    if (allB) out += '<ul style="padding-left:20px;margin:0 0 14px">' + lines.map(function (l) { return '<li style="margin:0 0 8px;line-height:1.6">' + inline(l.replace(/^[-•]\s+/, '')) + '</li>'; }).join('') + '</ul>';
+    else out += '<p style="margin:0 0 14px;line-height:1.6">' + lines.map(inline).join('<br>') + '</p>';
+  }
+  return out;
+}
+function loadUpdates() {
+  upd.err = '';
+  sb.from('product_updates').select('*').order('created_at', { ascending: false }).then(function (r) {
+    if (r.error) { upd.err = r.error.message; upd.list = []; } else upd.list = r.data || [];
+    if (upd.sel) { var f = upd.list.filter(function (u) { return u.id === upd.sel.id; })[0]; if (f) upd.sel = JSON.parse(JSON.stringify(f)); }
+    renderPage();
+  });
+  sb.from('engineers').select('id,status,email,product_emails').eq('status', 'approved').then(function (r) {
+    var e = r.data || []; upd.recipients = { approved: e.length, optedOut: e.filter(function (x) { return x.product_emails === false; }).length, noEmail: e.filter(function (x) { return !x.email; }).length };
+    renderPage();
+  });
+}
+function updNew() { upd.sel = { id: null, subject: '', body: "Here's what HomeLinq Pro can now do for you:\n\n- **First thing.** One or two sentences.\n- **Second thing.** One or two sentences.\n\n**Coming next:** …", reply_to: '' }; upd.msg = ''; renderPage(); }
+function updPick(id) { var f = (upd.list || []).filter(function (u) { return u.id === id; })[0]; upd.sel = f ? JSON.parse(JSON.stringify(f)) : null; upd.msg = ''; renderPage(); }
+function updField(k, v) { if (!upd.sel) return; upd.sel[k] = v; var p = document.getElementById('upd-preview'); if (p && k === 'body') p.innerHTML = updRenderBody(v); }
+function updSave(cb) {
+  var s = upd.sel; if (!s) return;
+  if (!String(s.subject || '').trim() || !String(s.body || '').trim()) { upd.msg = '⚠️ Add a subject and a message first.'; renderPage(); return; }
+  var row = { subject: s.subject.trim(), body: s.body, reply_to: String(s.reply_to || '').trim() || null, updated_at: new Date().toISOString() };
+  upd.busy = true; renderPage();
+  var q = s.id ? sb.from('product_updates').update(row).eq('id', s.id).select().single() : sb.from('product_updates').insert(row).select().single();
+  q.then(function (r) {
+    upd.busy = false;
+    if (r.error) { upd.msg = '⚠️ ' + r.error.message; renderPage(); return; }
+    // Editing after a test means a new test is needed before sending
+    if (s.id && s.test_sent_at && !s.sent_at) sb.from('product_updates').update({ test_sent_at: null }).eq('id', s.id).then(function () { loadUpdates(); });
+    upd.sel = r.data; upd.msg = '✓ Saved'; if (cb) cb(); else loadUpdates();
+  });
+}
+function _updCall(action, cb) {
+  sb.auth.getSession().then(function (sr) {
+    var token = sr.data && sr.data.session ? sr.data.session.access_token : '';
+    return fetch(SUPABASE_URL + '/functions/v1/send-update', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, 'apikey': SUPABASE_KEY },
+      body: JSON.stringify({ action: action, update_id: upd.sel.id }) }).then(function (r) { return r.json(); });
+  }).then(function (res) { upd.busy = false; cb(res || {}); loadUpdates(); })
+    .catch(function () { upd.busy = false; upd.msg = '⚠️ Couldn\'t reach the server — check your connection.'; renderPage(); });
+}
+function updTest() {
+  updSave(function () {
+    upd.busy = true; upd.msg = 'Sending a test to you…'; renderPage();
+    _updCall('test', function (res) { upd.msg = res.error ? '⚠️ ' + res.error : '✓ Test sent to ' + res.to + ' — check it (and the unsubscribe link) before sending to everyone.'; });
+  });
+}
+function updSendAll() {
+  var s = upd.sel, n = upd.recipients ? upd.recipients.approved - upd.recipients.optedOut - upd.recipients.noEmail : 0;
+  if (!s || !s.id || !s.test_sent_at) { upd.msg = '⚠️ Send yourself a test first.'; renderPage(); return; }
+  if (!confirm('Send "' + s.subject + '" to ' + n + ' approved engineer' + (n === 1 ? '' : 's') + ' now?\n\nOnly send once the update is live on homelinq.co.uk.')) return;
+  upd.busy = true; upd.msg = 'Sending… (about a second per engineer)'; renderPage();
+  _updCall('send', function (res) { upd.msg = res.error ? '⚠️ ' + res.error : '✓ Sent to ' + res.sent + ' engineer' + (res.sent === 1 ? '' : 's') + (res.failed ? ' · ' + res.failed + ' failed' : '') + (res.opted_out ? ' · ' + res.opted_out + ' opted out' : '') + (res.skipped_already_or_no_email ? ' · ' + res.skipped_already_or_no_email + ' already had it / no email' : ''); });
+}
+function renderUpdatesContent() {
+  if (!upd.list) { loadUpdates(); return '<div class="card"><div class="card-body">Loading…</div></div>'; }
+  var R = upd.recipients, n = R ? R.approved - R.optedOut - R.noEmail : '…';
+  var h = '<div class="card"><div class="card-header"><h2>📣 What\'s new emails</h2><span class="count">' + n + ' engineer' + (n === 1 ? '' : 's') + ' will receive' + (R && R.optedOut ? ' · ' + R.optedOut + ' opted out' : '') + '</span></div><div class="card-body">';
+  h += '<p style="color:var(--muted);font-size:13px;margin:0 0 16px">One email per finished update, at most weekly. Always: push the update first → send yourself a test → check it → send to all. Each engineer gets it once; anyone who unsubscribed is skipped.</p>';
+  if (upd.err) h += '<p style="color:var(--red)">' + _uEsc(upd.err) + '</p>';
+  h += '<div style="display:flex;gap:16px;flex-wrap:wrap">';
+  // list
+  h += '<div style="flex:1;min-width:240px"><button class="btn-approve" onclick="updNew()" style="margin-bottom:12px">+ New update</button>';
+  if (!upd.list.length) h += '<p style="color:var(--muted)">No updates yet.</p>';
+  upd.list.forEach(function (u) {
+    var st = u.sent_at ? '✅ Sent to ' + u.sent_count + ' · ' + fmtDate(u.sent_at) : u.test_sent_at ? '🧪 Test sent — ready' : '📝 Draft';
+    h += '<div onclick="updPick(\'' + u.id + '\')" style="cursor:pointer;padding:10px 12px;border:1px solid #E2E8F0;border-radius:8px;margin-bottom:8px;background:' + (upd.sel && upd.sel.id === u.id ? '#F0FDFA' : '#fff') + '"><div style="font-weight:700;font-size:14px">' + _uEsc(u.subject) + '</div><div style="font-size:12px;color:var(--muted)">' + st + '</div></div>';
+  });
+  h += '</div>';
+  // editor + preview
+  if (upd.sel) {
+    var s = upd.sel, locked = !!s.sent_at;
+    h += '<div style="flex:2;min-width:320px">';
+    h += '<label style="font-size:12px;font-weight:700">Subject</label><input ' + (locked ? 'disabled ' : '') + 'value="' + _uEsc(s.subject) + '" oninput="updField(\'subject\',this.value)" style="width:100%;padding:10px;border:1px solid #CBD5E1;border-radius:8px;margin:4px 0 12px;font-size:14px">';
+    h += '<label style="font-size:12px;font-weight:700">Replies go to (optional)</label><input ' + (locked ? 'disabled ' : '') + 'value="' + _uEsc(s.reply_to || '') + '" placeholder="e.g. support@homelinq.co.uk — leave empty if replies aren\'t read" oninput="updField(\'reply_to\',this.value)" style="width:100%;padding:10px;border:1px solid #CBD5E1;border-radius:8px;margin:4px 0 4px;font-size:14px">';
+    if (!String(s.reply_to || '').trim() && /reply/i.test(s.body || '')) h += '<div style="font-size:12px;color:var(--orange);margin-bottom:8px">⚠️ The message asks people to reply, but no reply address is set — replies would go to noreply@homelinq.co.uk.</div>';
+    h += '<label style="font-size:12px;font-weight:700;display:block;margin-top:8px">Message <span style="font-weight:400;color:var(--muted)">— "Hi {first name}," is added automatically · "- " starts a bullet · **bold** · blank line = new paragraph</span></label><textarea ' + (locked ? 'disabled ' : '') + 'oninput="updField(\'body\',this.value)" style="width:100%;min-height:260px;padding:10px;border:1px solid #CBD5E1;border-radius:8px;margin:4px 0 12px;font-size:14px;font-family:inherit">' + _uEsc(s.body) + '</textarea>';
+    if (!locked) h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="btn-reject" style="border-color:#64748B;color:#334155" ' + (upd.busy ? 'disabled ' : '') + 'onclick="updSave()">Save draft</button><button class="btn-reject" style="border-color:var(--navy);color:var(--navy)" ' + (upd.busy ? 'disabled ' : '') + 'onclick="updTest()">🧪 Send a test to me</button><button class="btn-approve" ' + (upd.busy || !s.test_sent_at ? 'disabled style="opacity:.5" ' : '') + 'onclick="updSendAll()">📣 Send to all engineers</button></div>';
+    else h += '<div style="font-size:13px;color:var(--muted);margin-bottom:8px">Sent ' + fmtDateTime(s.sent_at) + ' to ' + s.sent_count + ' engineer(s). Sent updates can\'t be edited — start a new one.</div>';
+    if (upd.msg) h += '<div style="font-size:13px;margin-bottom:12px">' + _uEsc(upd.msg) + '</div>';
+    h += '<div style="font-size:12px;font-weight:700;margin:8px 0 4px">Preview</div><div style="border:1px solid #E2E8F0;border-radius:8px;overflow:hidden"><div style="background:#0D9488;color:#fff;padding:14px;text-align:center;font-weight:800">HomeLinq Pro · What\'s new</div><div style="padding:18px;font-size:14px;color:#1E293B"><p style="margin:0 0 14px">Hi Spencer,</p><div id="upd-preview">' + updRenderBody(s.body) + '</div><p style="margin:0">The HomeLinq team</p></div></div>';
+    h += '</div>';
+  }
+  h += '</div></div></div>';
+  return h;
+}
+
 // ===== TAB SWITCHING =====
 function switchAdminTab(tab) {
   currentAdminTab = tab;
@@ -730,6 +830,7 @@ function renderPage() {
     '<div class="tab-nav">' +
     '<button class="tab-btn' + (currentAdminTab === 'dashboard' ? ' active' : '') + '" onclick="switchAdminTab(\'dashboard\')">Dashboard</button>' +
     '<button class="tab-btn' + (currentAdminTab === 'sales' ? ' active' : '') + '" onclick="switchAdminTab(\'sales\')">Sales</button>' +
+    '<button class="tab-btn' + (currentAdminTab === 'updates' ? ' active' : '') + '" onclick="switchAdminTab(\'updates\')">Updates</button>' +
     '</div>' +
     '<div class="topbar-right">' +
     '<span class="data-mode live">● LIVE</span>' +
@@ -753,6 +854,8 @@ function renderPage() {
 
   if (currentAdminTab === 'sales') {
     h += renderSalesContent();
+  } else if (currentAdminTab === 'updates') {
+    h += renderUpdatesContent();
   } else {
     h += renderDashboardContent();
   }

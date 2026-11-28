@@ -320,3 +320,47 @@ revoke execute on function public.bump_parts_finder_usage(uuid) from public, ano
 -- Edge function: supabase/functions/parts-finder (Sonnet + web search limited to 15 UK merchant domains).
 -- Tested live: made-up part number -> no prices; wrong number for the description -> refused with a note;
 -- real parts -> real product links, inc/ex VAT read from the page; invented links, other sites, duplicates and zero prices removed.
+
+-- ============================================================
+-- PA-0 (28 Nov 2026): imported invoices are never chased  [migration pa0_never_chase_imported_invoices]
+-- ============================================================
+create or replace function public.block_chasing_imported_invoices() returns trigger language plpgsql set search_path = public as $$
+begin
+  if (new.import_batch_id is not null or coalesce(new.meta->>'imported','') = 'true')
+     and (coalesce(new.chase_count,0) > coalesce(old.chase_count,0) or new.last_chase_date is distinct from old.last_chase_date) then
+    raise exception 'IMPORTED_NO_CHASE: Imported invoices are never chased.';
+  end if;
+  return new;
+end $$;
+drop trigger if exists trg_block_chasing_imported on public.invoices;
+create trigger trg_block_chasing_imported before update of chase_count, last_chase_date on public.invoices
+  for each row execute function public.block_chasing_imported_invoices();
+alter function public.part_match_key(text, text) set search_path = public;  -- [migration phase4_fix_part_match_key_search_path]
+-- Tested (rolled back): imported invoice chase blocked; imported invoice can still be marked paid; normal invoice chase unaffected.
+
+-- ============================================================
+-- Updates U1 (28 Nov 2026): "What's new" emails to engineers  [migration updates_u1_product_update_emails]
+-- ============================================================
+create table if not exists public.product_updates (
+  id uuid primary key default gen_random_uuid(), subject text not null, body text not null, reply_to text,
+  created_at timestamptz not null default now(), updated_at timestamptz not null default now(),
+  test_sent_at timestamptz, sent_at timestamptz, sent_count int not null default 0
+);
+alter table public.product_updates enable row level security;
+create policy "Admin manages product updates" on public.product_updates for all using (public.is_admin()) with check (public.is_admin());
+create policy "Engineers read sent updates" on public.product_updates for select using (sent_at is not null and exists (select 1 from public.engineers e where e.id = auth.uid()));
+create table if not exists public.product_update_sends (
+  update_id uuid not null references public.product_updates(id) on delete cascade, engineer_id uuid not null references auth.users(id) on delete cascade,
+  email text not null, ok boolean not null default false, error text, sent_at timestamptz not null default now(), primary key (update_id, engineer_id)
+);
+alter table public.product_update_sends enable row level security;
+create policy "Admin reads update sends" on public.product_update_sends for select using (public.is_admin());
+alter table public.engineers add column if not exists product_emails boolean not null default true;
+alter table public.engineers add column if not exists email_token uuid not null default gen_random_uuid();
+create or replace function public.unsubscribe_product_emails(p_token uuid) returns boolean
+language plpgsql security definer set search_path = public as $$
+declare n int; begin update public.engineers set product_emails = false where email_token = p_token; get diagnostics n = row_count; return n > 0; end $$;
+revoke execute on function public.unsubscribe_product_emails(uuid) from public, anon, authenticated;
+-- Edge function: supabase/functions/send-update (admin-only send; one-click unsubscribe link). Tested: non-admin 403, bad unsubscribe link handled.
+-- Data fix (28 Nov 2026): Spencer's 1,387 imported invoices marked paid on their invoice date
+--   (paid_reference = 'Imported - assumed paid (old system had no payment status)'); his file had no payment status.

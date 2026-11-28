@@ -523,6 +523,7 @@ function loadUserProfile(role) {
         S.engineer.vehicleMethod = res.data.vehicle_method || '';
         S.engineer.accountingBasis = res.data.accounting_basis || 'cash';
         S.engineer.sharePartPrices = res.data.share_part_prices !== false;
+        S.engineer.productEmails = res.data.product_emails !== false;
         S.engineer.idCard = res.data.id_card_number || S.engineer.idCard;
         S.engineer.standardRate = res.data.standard_rate || CALLOUT_STANDARD;
         S.engineer.emergencyRate = res.data.emergency_rate || CALLOUT_OOH;
@@ -707,7 +708,7 @@ function loadEngineerData() {
   // Load shared certificate lookups (makes, models, types, locations, flue types)
   loadCertLookups();
   // Load jobs
-  sb.from('jobs').select('*').eq('engineer_id', currentUser.id).then(function(res) {
+  _sbAll(function(){return sb.from('jobs').select('*').eq('engineer_id', currentUser.id).order('id')}).then(function(res) {
     if(res.error){console.log('Load jobs error:',res.error.message);return}
     if (res.data && res.data.length > 0) {
       allJobs = {};
@@ -761,7 +762,7 @@ function loadEngineerData() {
     _mergeOfflineJobs();
   });
   // Load invoices
-  sb.from('invoices').select('*').eq('engineer_id', currentUser.id).then(function(res) {
+  _sbAll(function(){return sb.from('invoices').select('*').eq('engineer_id', currentUser.id).order('id')}).then(function(res) {
     if(res.error){console.log('Load invoices error:',res.error.message);return}
     if (res.data && res.data.length > 0) {
       invoices = res.data.map(function(inv) {
@@ -776,6 +777,7 @@ function loadEngineerData() {
           sentDate: inv.sent_date || '', dueDate: inv.due_date || '', payLink: true,
           items: Array.isArray(inv.items) ? inv.items : [], vatRate: (inv.vat_rate===null||inv.vat_rate===undefined)?null:Number(inv.vat_rate),
           ecid: inv.engineer_customer_id || null,
+          imported: !!(inv.import_batch_id || (inv.meta&&inv.meta.imported)),
           addr: (inv.meta&&inv.meta.addr)||'', custPhone: (inv.meta&&inv.meta.custPhone)||'',
           type: (inv.meta&&inv.meta.type)||undefined, company: (inv.meta&&inv.meta.company)||undefined, compRef: (inv.meta&&inv.meta.compRef)||undefined,
           vatNumber: (inv.meta&&inv.meta.vatNumber)||'',
@@ -787,6 +789,7 @@ function loadEngineerData() {
       // Derive nextInvNum from highest existing invoice number to prevent collisions
       var maxNum=0;
       for(var ni=0;ni<invoices.length;ni++){
+        if(invoices[ni].imported||/^IMP-/i.test(String(invoices[ni].id||'')))continue; // old numbers from an import don't set the next number
         var invNumStr=String(invoices[ni].id||'').replace(/[^0-9]/g,'');
         var parsed=parseInt(invNumStr,10);
         if(!isNaN(parsed)&&parsed>maxNum)maxNum=parsed;
@@ -911,7 +914,7 @@ function loadEngineerData() {
     }
   });
   // Load general expenses
-  sb.from('general_expenses').select('*').eq('engineer_id', currentUser.id).order('date', {ascending: false}).then(function(res) {
+  _sbAll(function(){return sb.from('general_expenses').select('*').eq('engineer_id', currentUser.id).order('date', {ascending: false}).order('id')}).then(function(res) {
     if(res.error){console.log('Load expenses error:',res.error.message);return}
     if (res.data && res.data.length > 0) {
       generalExpenses = res.data.map(function(e) {
@@ -921,7 +924,7 @@ function loadEngineerData() {
     }
   });
   // Load this engineer's certificates (full detail kept in the data column)
-  sb.from('cp12_certificates').select('*').eq('engineer_id', currentUser.id).order('issue_date', {ascending: false}).then(function(res) {
+  _sbAll(function(){return sb.from('cp12_certificates').select('*').eq('engineer_id', currentUser.id).order('issue_date', {ascending: false}).order('id')}).then(function(res) {
     if(res.error){console.log('Load certificates error:',res.error.message);return}
     var rows = res.data || [];
     cp12Certs = rows.map(function(r) {
@@ -1974,6 +1977,19 @@ function declineMarketJob(mjId){
 }
 // Distance lookup (simulated — in production, Google Maps API)
 var distanceLookup={'didsbury':3.2,'salford':5.8,'stockport':8.1,'sale':4.5,'chorlton':6.2,'stretford':3.8,'oldham':12.4,'bolton':14.2,'bury':10.6,'rochdale':13.8,'altrincham':7.1,'wigan':16.5,'ashton':9.3,'hyde':11.2,'denton':8.7,'default':5.0};
+// Load every row of a query, 1,000 at a time (the database never returns more than 1,000 in one go)
+function _sbAll(mk){
+  var all=[],P=1000;
+  function page(i){
+    return mk().range(i,i+P-1).then(function(res){
+      if(res.error)return {data:all.length?all:null,error:all.length?null:res.error};
+      var d=res.data||[];all=all.concat(d);
+      if(d.length<P||all.length>=50000)return {data:all,error:null};
+      return page(i+P);
+    });
+  }
+  return page(0);
+}
 function estimateMiles(addr){
   if(!addr)return 5.0;var a=addr.toLowerCase();
   var keys=Object.keys(distanceLookup);
@@ -7408,7 +7424,7 @@ function skipOnboarding(){
 function render(){var a=document.getElementById('app');if(S.screen==='login'&&!isPWA){a.innerHTML=pgLogin();return}if(S.screen==='engVerify'){a.innerHTML=pgEngVerify();return}if(S.screen==='login'&&isPWA&&currentUser){S.screen='jobsheet'}if(S.screen==='login'&&isPWA&&!currentUser){a.innerHTML=pgLogin();return}
   if(S.role==='customer'){a.innerHTML='<div class="cust-app">'+custTopbar()+'<div style="padding:64px 16px 84px;max-width:480px;margin:0 auto">'+page()+'</div>'+custBottomNav()+custMenuOverlay()+'</div>';scheduleOfflineSave();return}
   a.innerHTML=mobileTop()+'<div class="app-shell">'+sidebar()+'<div class="main">'+stripeBanner()+page()+'</div></div>'+bottomNav()+(wiz.open?renderWizard():'');
-  partsWarm();
+  partsWarm();whatsNewWarm();
   // Post-render hooks — sync minimal data to localStorage for standalone chat PWA (strip PII)
   try{var _sharedCusts=customers.map(function(c){return{id:c.id,name:c.name,boiler:c.boiler}});localStorage.setItem('homelinq_shared_data',JSON.stringify({engineer:{name:S.engineer.name,gasSafe:S.engineer.gasSafe,business:S.engineer.business},customers:_sharedCusts,faultChatLearned:faultChatLearned}))}catch(e){}
   scheduleOfflineSave();
@@ -7491,6 +7507,34 @@ function bottomNav(){
   return '<div class="bottom-nav"><div class="bottom-nav-inner">'+it.map(function(i){return '<button class="bnav-item'+(S.screen===i[2]?' active':'')+'" onclick="go(\''+i[2]+'\')"><span class="bnav-icon">'+i[0]+'</span>'+i[1]+'</button>'}).join('')+'</div></div>';
 }
 function mobileTop(){return '<div class="mobile-topbar"><div class="mobile-topbar-inner"><div class="flex gap-8" style="align-items:center"><div class="sidebar-logo" style="width:30px;height:30px;font-size:13px">H</div><span class="fw-800" style="font-size:15px">HomeLinq Pro</span></div><div class="badge badge-success">Gas Safe ✓</div></div></div>'}
+
+// ===== What's new (product updates sent by HomeLinq) =====
+var whatsNew={item:null,loaded:false};
+function whatsNewWarm(){
+  if(whatsNew.loaded||!currentUser||!sb||S.role==='customer')return;whatsNew.loaded=true;
+  sb.from('product_updates').select('id,subject,body,sent_at').not('sent_at','is',null).order('sent_at',{ascending:false}).limit(1).then(function(r){
+    if(!r.error&&r.data&&r.data.length){whatsNew.item=r.data[0];if(S.screen==='dashboard')render()}
+  });
+}
+function _wnSeen(){try{return localStorage.getItem('hl_whatsnew_seen')||''}catch(e){return ''}}
+function whatsNewDismiss(){try{if(whatsNew.item)localStorage.setItem('hl_whatsnew_seen',whatsNew.item.id)}catch(e){}whatsNew.item=null;render()}
+function _wnRender(body){
+  var inline=function(t){return esc(t).replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>')};
+  var blocks=String(body||'').replace(/\r/g,'').split(/\n\s*\n/),out='';
+  for(var i=0;i<blocks.length;i++){
+    var lines=blocks[i].split('\n').map(function(l){return l.replace(/^\s+|\s+$/g,'')}).filter(function(l){return l});
+    if(!lines.length)continue;
+    var allB=true;for(var j=0;j<lines.length;j++)if(!/^[-•]\s+/.test(lines[j]))allB=false;
+    if(allB)out+='<ul style="padding-left:20px;margin:0 0 10px">'+lines.map(function(l){return '<li style="margin:0 0 6px">'+inline(l.replace(/^[-•]\s+/,''))+'</li>'}).join('')+'</ul>';
+    else out+='<p style="margin:0 0 10px">'+lines.map(inline).join('<br>')+'</p>';
+  }
+  return out;
+}
+function whatsNewCard(){
+  var w=whatsNew.item;if(!w||_wnSeen()===w.id)return '';
+  return '<div class="card mb-16" style="border-color:rgba(13,148,136,.35);background:var(--primary-light)"><div class="flex-between" style="gap:10px;align-items:flex-start"><div><div class="fw-800" style="color:var(--primary-dark)">📣 What\'s new</div><div class="text-sm fw-700 mt-8">'+esc(w.subject)+'</div></div><button class="btn btn-secondary btn-sm" onclick="whatsNewDismiss()">Got it</button></div>'+
+    '<details class="mt-8"><summary class="text-sm" style="cursor:pointer;color:var(--primary-dark)">Read it</summary><div class="text-sm mt-8">'+_wnRender(w.body)+'</div></details></div>';
+}
 
 // ===== PHASE 3: parts & prices (own trade prices from receipts + anonymous shared ranges) =====
 var parts={q:'',key:null,rows:null,loading:false,error:'',tab:'parts',sel:null,hist:null,pool:{},sup:null,adding:false,t:null,dl:null};
@@ -7783,7 +7827,7 @@ function pgDash(){
   var todayDisplay=fullDay(todayKey)+', '+fmtDate(todayKey);
   var taxYearStart=new Date().getMonth()>=3?new Date().getFullYear():new Date().getFullYear()-1;
   var taxYearLabel=taxYearStart+'/'+(taxYearStart+1).toString().slice(2);
-  return '<div class="main-header"><div class="flex-between"><div><h1>'+greetWord+', '+firstName+'</h1><p>'+todayDisplay+' — '+tj.length+' jobs planned today</p></div><button class="btn btn-primary" onclick="go(\'voiceLog\')">🎙️ Log Job</button></div></div>'+
+  return whatsNewCard()+'<div class="main-header"><div class="flex-between"><div><h1>'+greetWord+', '+firstName+'</h1><p>'+todayDisplay+' — '+tj.length+' jobs planned today</p></div><button class="btn btn-primary" onclick="go(\'voiceLog\')">🎙️ Log Job</button></div></div>'+
     '<div class="stats-grid">'+
     '<div class="card stat-card"><div class="stat-label">Today\'s Jobs</div><div class="stat-value">'+done+'/'+tj.length+'</div><div class="progress-bar"><div class="progress-fill" style="width:'+(tj.length?done/tj.length*100:0)+'%;background:var(--primary)"></div></div></div>'+
     '<div class="card stat-card"><div class="stat-label">Today\'s Revenue</div><div class="stat-value">£'+todayRev+'</div><div class="stat-change">of £'+todayTotal+' planned</div></div>'+
@@ -8685,6 +8729,7 @@ function markInvPaid(invId,method){
 }
 function sendChase(invId){
   var inv=invoices.find(function(i){return i.id===invId});if(!inv||inv.st==='paid')return;
+  if(inv.imported){toast('warning','Imported invoices are never chased. If it\'s still owed, contact the customer yourself; if it was paid, tap ✓ Paid.');return}
   if(!inv.custEmail){toast('warning','No customer email on this invoice — add one before chasing');return}
   var engName=S.engineer.business||S.engineer.name||'Your Engineer';
   var step=chaseConfig.steps[Math.min(inv.chaseCount||0,chaseConfig.steps.length-1)];
@@ -8722,10 +8767,10 @@ function pgInvoices(){
       var age=calcInvAge(i.date);
       var statusBadge=status==='paid'?'<span class="payment-badge paid">✓ Paid</span>':status==='overdue'?'<span class="payment-badge overdue">⚠ '+age+'d overdue</span>':age>7?'<span class="payment-badge unpaid">'+age+'d ago</span>':'<span class="payment-badge unpaid">Pending</span>';
       var payInfo=i.st==='paid'?(paymentMethods[i.paidMethod]?paymentMethods[i.paidMethod].icon+' '+paymentMethods[i.paidMethod].label:'—'):'<span class="text-muted">—</span>';
-      var actions=i.st==='unpaid'?'<button class="btn btn-sm btn-success" onclick="event.stopPropagation();markInvPaid(\''+i.id+'\',\'manual\')" style="padding:4px 8px;font-size:11px">✓ Paid</button><button class="btn btn-sm btn-secondary" onclick="event.stopPropagation();sendChase(\''+i.id+'\')" style="padding:4px 8px;font-size:11px">📧 Chase</button>':'<span class="text-sm text-muted">'+i.paidDate+'</span>';
+      var actions=i.st==='unpaid'?'<button class="btn btn-sm btn-success" onclick="event.stopPropagation();markInvPaid(\''+i.id+'\',\'manual\')" style="padding:4px 8px;font-size:11px">✓ Paid</button>'+(i.imported?'<span class="text-muted" style="font-size:11px;margin-left:4px" title="Imported from your old system — never chased">📥 Imported</span>':'<button class="btn btn-sm btn-secondary" onclick="event.stopPropagation();sendChase(\''+i.id+'\')" style="padding:4px 8px;font-size:11px">📧 Chase</button>')+'':'<span class="text-sm text-muted">'+i.paidDate+'</span>';
       return '<tr onclick="go(\'invoiceDetail\',{iid:\''+i.id+'\'})"><td class="fw-700">'+i.id+'</td><td>'+i.cust+'</td><td class="text-muted" style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+i.desc+'</td><td class="text-sm">'+i.date+'</td><td class="fw-700">£'+(i.amt+i.vat).toFixed(0)+'</td><td>'+statusBadge+'</td><td class="text-sm">'+payInfo+'</td><td>'+actions+'</td></tr>';
     }).join('')+'</tbody></table></div></div>'+
-    (unpaid.length?'<div class="card mt-24" style="background:var(--primary-light);border-color:rgba(13,148,136,.2)"><div style="display:flex;align-items:center;gap:14px"><div style="font-size:28px">🤖</div><div><div class="fw-700" style="color:var(--primary-dark)">Auto-Chase Running in Background</div><div class="text-sm" style="color:var(--primary-dark);margin-top:4px">HomeLinq automatically sends payment reminders at 7, 14, and 30 days. Invoices with Stripe payment links get paid 3× faster. When a payment lands in your bank, Open Banking auto-matches it — no manual marking needed.</div></div></div></div>':'');
+    (unpaid.length?'<div class="card mt-24" style="background:var(--primary-light);border-color:rgba(13,148,136,.2)"><div style="display:flex;align-items:center;gap:14px"><div style="font-size:28px">🤖</div><div><div class="fw-700" style="color:var(--primary-dark)">Payment reminders</div><div class="text-sm" style="color:var(--primary-dark);margin-top:4px">Tap 📧 Chase to send a polite reminder — the suggested steps are 7, 14 and 30 days. Automatic chasing (with your approval) is coming with Moti. When a customer pays, tap ✓ Paid. Imported invoices are never chased.</div></div></div></div>':'');
 }
 function pgInvDetail(){
   var i=S.selInvoice;if(!i)return '';var tot=i.amt+i.vat;
@@ -8733,16 +8778,18 @@ function pgInvDetail(){
   var pm=i.paidMethod?paymentMethods[i.paidMethod]:null;
   // Build chase timeline
   var chaseHTML='';
-  if(i.st==='unpaid'){
-    chaseHTML='<div class="card mt-24"><div class="card-title mb-16">🤖 Auto-Chase Timeline</div>'+
+  if(i.st==='unpaid'&&i.imported){
+    chaseHTML='<div class="card mt-24"><div class="card-title mb-8">📥 Imported invoice</div><div class="text-sm text-muted">Brought in from your old system. HomeLinq never emails or chases imported invoices. If it was paid, tap ✓ Mark Paid; if it\'s genuinely still owed, contact the customer yourself.</div></div>';
+  }else if(i.st==='unpaid'){
+    chaseHTML='<div class="card mt-24"><div class="card-title mb-16">📧 Payment reminders</div>'+
       '<div class="chase-timeline">'+
       '<div class="chase-step"><div class="chase-dot sent">📧</div><div><div class="fw-700 text-sm">Invoice sent</div><div class="text-sm text-muted">'+(i.sentDate||i.date)+'</div></div></div>'+
       chaseConfig.steps.map(function(step,idx){
         var wasSent=idx<(i.chaseCount||0);
         var isCurrent=idx===(i.chaseCount||0);
-        return '<div class="chase-step"><div class="chase-dot '+(wasSent?'sent':isCurrent?'pending':'pending')+'">'+(wasSent?'✓':step.days+'d')+'</div><div><div class="fw-700 text-sm" style="color:'+(wasSent?'var(--text)':'var(--muted)')+'">'+step.subject+(wasSent?' — sent':'')+'</div><div class="text-sm text-muted">'+(wasSent&&i.lastChase&&idx===i.chaseCount-1?'Sent '+i.lastChase:'Sends at day '+step.days+(isCurrent?' (next)':''))+'</div>'+(isCurrent&&i.st==='unpaid'?'<button class="btn btn-sm btn-secondary mt-8" onclick="sendChase(\''+i.id+'\')" style="padding:4px 10px;font-size:11px">Send now</button>':'')+'</div></div>';
+        return '<div class="chase-step"><div class="chase-dot '+(wasSent?'sent':isCurrent?'pending':'pending')+'">'+(wasSent?'✓':step.days+'d')+'</div><div><div class="fw-700 text-sm" style="color:'+(wasSent?'var(--text)':'var(--muted)')+'">'+step.subject+(wasSent?' — sent':'')+'</div><div class="text-sm text-muted">'+(wasSent&&i.lastChase&&idx===i.chaseCount-1?'Sent '+i.lastChase:'Suggested at day '+step.days+(isCurrent?' (next)':''))+'</div>'+(isCurrent&&i.st==='unpaid'?'<button class="btn btn-sm btn-secondary mt-8" onclick="sendChase(\''+i.id+'\')" style="padding:4px 10px;font-size:11px">Send now</button>':'')+'</div></div>';
       }).join('')+
-      '<div class="chase-step"><div class="chase-dot pending">🏦</div><div><div class="fw-700 text-sm" style="color:var(--muted)">Payment received</div><div class="text-sm text-muted">Auto-detected via Open Banking or payment link</div></div></div>'+
+      '<div class="chase-step"><div class="chase-dot pending">🏦</div><div><div class="fw-700 text-sm" style="color:var(--muted)">Payment received</div><div class="text-sm text-muted">Tap ✓ Mark Paid when the money arrives</div></div></div>'+
       '</div></div>';
   }
   // Payment info for paid invoices
@@ -9451,6 +9498,7 @@ function booksSaveSetting(field,val){
   sb.from('engineers').update(upd).eq('id',currentUser.id).then(function(res){
     if(res.error){toast('error','Could not save: '+res.error.message);return}
     if(field==='share_part_prices'){S.engineer.sharePartPrices=!!val;toast('success',val?'Sharing anonymous prices':'Not sharing your prices');render();return}
+    if(field==='product_emails'){S.engineer.productEmails=!!val;toast('success',val?'You\'ll get HomeLinq update emails':'Update emails turned off');render();return}
     S.engineer[field==='vehicle_method'?'vehicleMethod':'accountingBasis']=val;toast('success','Saved');booksRefresh();render();
   });
 }
@@ -9605,7 +9653,9 @@ function _bkSettingsCard(){
     '<div class="fw-700 text-sm">How income is counted</div><div class="text-sm text-muted mb-8">Cash basis (the default for sole traders) counts income when you\'re paid. Accruals counts it when you invoice — only if you\'ve chosen accruals with HMRC.</div>'+
     '<div class="flex gap-8">'+opt('accounting_basis','cash',ab,'Cash basis')+opt('accounting_basis','accruals',ab,'Accruals')+'</div></div>'+
     '<div class="card mb-16"><div class="card-title mb-8">🔩 Shared part prices</div><div class="text-sm text-muted mb-8">Add your part prices (no names, suppliers\' account numbers, customers or jobs) to anonymous price ranges, so every engineer can see what a part typically costs. A range only shows once 3 or more engineers have prices for that part number.</div>'+
-    '<div class="flex gap-8"><button class="btn '+(S.engineer.sharePartPrices!==false?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'share_part_prices\',true)">Share anonymously</button><button class="btn '+(S.engineer.sharePartPrices===false?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'share_part_prices\',false)">Don\'t share</button></div></div>';
+    '<div class="flex gap-8"><button class="btn '+(S.engineer.sharePartPrices!==false?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'share_part_prices\',true)">Share anonymously</button><button class="btn '+(S.engineer.sharePartPrices===false?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'share_part_prices\',false)">Don\'t share</button></div></div>'+
+    '<div class="card mb-16"><div class="card-title mb-8">📣 HomeLinq update emails</div><div class="text-sm text-muted mb-8">A short email when we add something new to HomeLinq Pro — at most once a week. Emails about your jobs, invoices and account are always sent.</div>'+
+    '<div class="flex gap-8"><button class="btn '+(S.engineer.productEmails!==false?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'product_emails\',true)">Send me updates</button><button class="btn '+(S.engineer.productEmails===false?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'product_emails\',false)">No thanks</button></div></div>';
 }
 function _bkFileBase(d){var r=d.period;return 'HomeLinq-books_'+r.from+'_to_'+r.to}
 function _bkSave(blob,name){var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();document.body.removeChild(a);setTimeout(function(){URL.revokeObjectURL(a.href)},2000)}
@@ -11977,7 +12027,7 @@ function loadJobExpenses(){
 // Load (or reload) this engineer's customers; keeps any not-yet-saved local customers
 function loadEngineerCustomers() {
   if (!currentUser || !sb) return;
-  sb.from('engineer_customers').select('*').eq('engineer_id', currentUser.id).order('full_name', { ascending: true }).then(function(res) {
+  _sbAll(function(){return sb.from('engineer_customers').select('*').eq('engineer_id', currentUser.id).order('full_name', { ascending: true }).order('id')}).then(function(res) {
     if(res.error){console.log('Load customers error:',res.error.message);return}
     if (!res.data || !res.data.length) return;
     var dbNames={};
