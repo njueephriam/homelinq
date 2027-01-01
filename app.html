@@ -7424,7 +7424,7 @@ function skipOnboarding(){
 function render(){var a=document.getElementById('app');if(S.screen==='login'&&!isPWA){a.innerHTML=pgLogin();return}if(S.screen==='engVerify'){a.innerHTML=pgEngVerify();return}if(S.screen==='login'&&isPWA&&currentUser){S.screen='jobsheet'}if(S.screen==='login'&&isPWA&&!currentUser){a.innerHTML=pgLogin();return}
   if(S.role==='customer'){a.innerHTML='<div class="cust-app">'+custTopbar()+'<div style="padding:64px 16px 84px;max-width:480px;margin:0 auto">'+page()+'</div>'+custBottomNav()+custMenuOverlay()+'</div>';scheduleOfflineSave();return}
   a.innerHTML=mobileTop()+'<div class="app-shell">'+sidebar()+'<div class="main">'+stripeBanner()+page()+'</div></div>'+bottomNav()+(wiz.open?renderWizard():'');
-  partsWarm();whatsNewWarm();setTimeout(rtAfterRender,0);
+  partsWarm();whatsNewWarm();paWarm();setTimeout(rtAfterRender,0);
   // Post-render hooks — sync minimal data to localStorage for standalone chat PWA (strip PII)
   try{var _sharedCusts=customers.map(function(c){return{id:c.id,name:c.name,boiler:c.boiler}});localStorage.setItem('homelinq_shared_data',JSON.stringify({engineer:{name:S.engineer.name,gasSafe:S.engineer.gasSafe,business:S.engineer.business},customers:_sharedCusts,faultChatLearned:faultChatLearned}))}catch(e){}
   scheduleOfflineSave();
@@ -7451,7 +7451,7 @@ function page(){
       default:return pgCustHome();
     }
   }
-  switch(S.screen){case'onboarding':return pgOnboarding();case'dashboard':return pgDash();case'jobsheet':return pgJobSheet();case'addJob':return pgAddJob();case'editJob':return pgEditJob();case'voiceLog':return pgVoice();case'cp12':return pgCP12();case'boilerLookup':return pgBoilerLookup();case'faultCodes':return pgFaultCodes();case'customers':return pgCustomers();case'addCustomer':return pgAddCustomer();case'customerDetail':return pgCustDetail();case'invoices':return pgInvoices();case'createInvoice':return pgCreateInvoice();case'invoiceDetail':return pgInvDetail();case'quotes':return pgEngQuotes();case'accounting':return pgAccounting();case'mileage':return pgMileage();case'taxDash':return pgTax();case'motiActivity':return pgMotiActivity();case'parts':return pgParts();case'reminders':return pgReminders();case'reviews':return pgReviews();case'messages':return pgMessages();case'settings':return pgSettings();default:return pgDash()}
+  switch(S.screen){case'onboarding':return pgOnboarding();case'dashboard':return pgDash();case'jobsheet':return pgJobSheet();case'addJob':return pgAddJob();case'editJob':return pgEditJob();case'voiceLog':return pgVoice();case'cp12':return pgCP12();case'boilerLookup':return pgBoilerLookup();case'faultCodes':return pgFaultCodes();case'customers':return pgCustomers();case'addCustomer':return pgAddCustomer();case'customerDetail':return pgCustDetail();case'invoices':return pgInvoices();case'createInvoice':return pgCreateInvoice();case'invoiceDetail':return pgInvDetail();case'quotes':return pgEngQuotes();case'accounting':return pgAccounting();case'mileage':return pgMileage();case'taxDash':return pgTax();case'motiActivity':return pgMotiActivity();case'today':return pgToday();case'parts':return pgParts();case'reminders':return pgReminders();case'reviews':return pgReviews();case'messages':return pgMessages();case'settings':return pgSettings();default:return pgDash()}
 }
 
 function pgLogin(){
@@ -7488,12 +7488,13 @@ function navSection(key,label,icon,items,badge){
 function sidebar(){
   var qBadge=engineerQuotes.filter(function(q){return q.status==='accepted'}).length;
   var mBadge=messages.filter(function(m){return m.unread}).length;
-  var workItems=ni('📊','Dashboard','dashboard')+ni('📋','Job Sheet','jobsheet')+ni('🎙️','Voice Log Job','voiceLog')+ni('📜','Certificates','cp12')+ni('📖','Boiler Passport','boilerLookup')+ni('👥','Customers','customers')+ni('📄','Invoices','invoices')+ni('🔩','Parts & prices','parts')+
+  var paN=paAwaiting().length;
+  var workItems='<button class="nav-item'+(S.screen==='today'?' active':'')+'" onclick="go(\'today\')" style="position:relative"><span class="nav-icon">📥</span>Today'+(paN?'<span style="margin-left:auto;background:var(--primary);color:#fff;border-radius:50%;width:20px;height:20px;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800">'+paN+'</span>':'')+'</button>'+ni('📊','Dashboard','dashboard')+ni('📋','Job Sheet','jobsheet')+ni('🎙️','Voice Log Job','voiceLog')+ni('📜','Certificates','cp12')+ni('📖','Boiler Passport','boilerLookup')+ni('👥','Customers','customers')+ni('📄','Invoices','invoices')+ni('🔩','Parts & prices','parts')+
     '<button class="nav-item'+(S.screen==='quotes'?' active':'')+'" onclick="go(\'quotes\')" style="position:relative"><span class="nav-icon">📋</span>Quotes'+(qBadge?'<span style="margin-left:auto;background:var(--warning);color:#fff;border-radius:50%;width:20px;height:20px;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800">'+qBadge+'</span>':'')+'</button>'+
     '<button class="nav-item'+(S.screen==='messages'?' active':'')+'" onclick="go(\'messages\')" style="position:relative"><span class="nav-icon">💬</span>Messages'+(mBadge?'<span class="msg-unread-count" style="margin-left:auto">'+mBadge+'</span>':'')+'</button>';
   var accItems=ni('💰','Accounting','accounting')+ni('🚗','Mileage','mileage')+ni('🏛️','Tax Dashboard','taxDash');
   var autoItems=ni('🔔','Reminders','reminders')+ni('⭐','Reviews','reviews');
-  var workBadge=(qBadge+mBadge)||0;
+  var workBadge=(qBadge+mBadge+paN)||0;
   return '<div class="sidebar"><div class="sidebar-brand"><div class="sidebar-logo">H</div><div><div class="sidebar-title">HomeLinq</div><div class="sidebar-sub">Pro Platform</div></div></div>'+
     navSection('work','Work','🔧',workItems,workBadge||null)+
     navSection('accounts','Accounts','💰',accItems,null)+
@@ -7534,6 +7535,162 @@ function whatsNewCard(){
   var w=whatsNew.item;if(!w||_wnSeen()===w.id)return '';
   return '<div class="card mb-16" style="border-color:rgba(13,148,136,.35);background:var(--primary-light)"><div class="flex-between" style="gap:10px;align-items:flex-start"><div><div class="fw-800" style="color:var(--primary-dark)">📣 What\'s new</div><div class="text-sm fw-700 mt-8">'+esc(w.subject)+'</div></div><button class="btn btn-secondary btn-sm" onclick="whatsNewDismiss()">Got it</button></div>'+
     '<details class="mt-8"><summary class="text-sm" style="cursor:pointer;color:var(--primary-dark)">Read it</summary><div class="text-sm mt-8">'+_wnRender(w.body)+'</div></details></div>';
+}
+
+// ===== PA-1: Moti PA — 📥 Today (Moti's to-do list), approve / edit / skip / cancel, Moti settings =====
+var pa={tasks:null,loading:false,loaded:false,err:'',editing:'',busy:'',set:null,setLoaded:false};
+var PA_ROUTINES=[
+  ['end_of_day','🌙 End my day','Walks you through the day at 18:00, locks it and emails your day report'],
+  ['morning_brief','☀️ Morning brief','Your day at 07:00: first job, when to leave, parts to collect, money owed'],
+  ['appointment_reminders','📅 Appointment reminders','Emails customers the day before their visit'],
+  ['invoice_chase','💷 Invoice chasing','Polite reminders at 7, 14 and 30 days (never imported or paid invoices)'],
+  ['quote_followup','📝 Quote follow-ups','Checks in on quotes after 3 and 7 days'],
+  ['renewals','🔁 Service & CP12 renewals','Reminds customers 30 days before their service or gas safety check is due'],
+  ['review_requests','⭐ Thank-you & reviews','Thanks the customer after a job and asks for a review'],
+  ['weekly_report','📊 Weekly report','Your week in numbers, Friday at 17:00']
+];
+var PA_DEFAULT_SET={routines:{},brief_time:'07:00',eod_time:'18:00',weekly_dow:5,weekly_time:'17:00',quiet_start:'20:00',quiet_end:'08:00',max_per_day:1,max_per_week:3,review_url:''};
+function paLoad(force){
+  if(!currentUser||!sb||S.role==='customer')return;
+  if(pa.loading||(pa.loaded&&!force))return;
+  pa.loading=true;pa.err='';
+  var since=new Date(Date.now()-3*86400000).toISOString();
+  sb.from('moti_tasks').select('*').eq('engineer_id',currentUser.id).or('status.in.(awaiting,scheduled),created_at.gte."'+since+'"').order('created_at',{ascending:false}).limit(200).then(function(r){
+    pa.loading=false;pa.loaded=true;
+    if(r.error){pa.err='Couldn\'t load Moti\'s to-do list — check your connection.';pa.tasks=pa.tasks||[]}
+    else pa.tasks=r.data||[];
+    render();
+  });
+}
+function paWarm(){if(!pa.loaded&&!pa.loading)paLoad()}
+function paAwaiting(){return (pa.tasks||[]).filter(function(t){return t.status==='awaiting'})}
+function _paWhen(iso){if(!iso)return '';var d=new Date(iso),t=d.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});var today=new Date().toDateString()===d.toDateString();return today?'today '+t:d.toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'})+' '+t}
+function _paTo(t){return t.kind==='customer_email'?(esc(t.customer_name||'')+(t.customer_email?' &lt;'+esc(t.customer_email)+'&gt;':'')):'You'}
+function paDecide(id,action){
+  if(pa.busy)return;
+  var p={p_id:id,p_action:action};
+  if(action==='approve'&&pa.editing===id){
+    var s=document.getElementById('pa-subj-'+id),b=document.getElementById('pa-body-'+id);
+    p.p_subject=s?s.value:null;p.p_body=b?b.value:null;
+    if(b&&!String(b.value).replace(/\s/g,'')){toast('error','The message is empty');return}
+  }
+  pa.busy=id;render();
+  sb.rpc('moti_task_decide',p).then(function(r){
+    pa.busy='';
+    if(r.error){toast('error',String(r.error.message||'That didn\'t work').replace(/^.*?: /,''));paLoad(true);return}
+    pa.editing='';
+    toast('success',action==='approve'?'Approved — Moti will send it within 15 minutes':action==='skip'?'Skipped':'Cancelled — it won\'t be sent');
+    paLoad(true);
+  });
+}
+function paEdit(id){pa.editing=pa.editing===id?'':id;render()}
+function paTest(){
+  if(pa.busy)return;pa.busy='test';render();
+  sb.auth.getSession().then(function(sRes){
+    var token=(sRes.data&&sRes.data.session)?sRes.data.session.access_token:'';
+    return fetch(STRIPE_EDGE_URL+'/moti-pa',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token,'apikey':SUPABASE_KEY},body:JSON.stringify({action:'test_task'})}).then(function(r){return r.json()});
+  }).then(function(res){pa.busy='';if(res&&res.error){toast('error',res.error);render();return}toast('success','Moti has added a test to your list — approve it to get the email');paLoad(true)})
+  .catch(function(){pa.busy='';toast('error','Couldn\'t reach Moti — check your connection');render()});
+}
+function _paTaskCard(t){
+  var busy=pa.busy===t.id,ed=pa.editing===t.id;
+  var h='<div class="card mb-8" style="padding:14px"><div class="flex-between" style="gap:10px;align-items:flex-start"><div style="min-width:0"><div class="fw-700">'+esc(t.title)+'</div>'+
+    '<div class="text-sm text-muted">To: '+_paTo(t)+(t.reason?' · '+esc(t.reason):'')+'</div></div>';
+  if(t.status==='awaiting'){
+    h+='<div class="flex gap-8" style="flex-shrink:0;flex-wrap:wrap;justify-content:flex-end">'+
+      '<button class="btn btn-primary btn-sm" '+(busy?'disabled':'')+' onclick="paDecide(\''+t.id+'\',\'approve\')">'+(busy?'…':ed?'✓ Save &amp; send':'✓ Approve')+'</button>'+
+      '<button class="btn btn-secondary btn-sm" onclick="paEdit(\''+t.id+'\')">'+(ed?'Close':'✏️ Edit')+'</button>'+
+      '<button class="btn btn-secondary btn-sm" '+(busy?'disabled':'')+' onclick="paDecide(\''+t.id+'\',\'skip\')">Skip</button></div></div>';
+    if(ed)h+='<div class="mt-8"><label class="label">Subject</label><input class="input" id="pa-subj-'+t.id+'" value="'+escAttr(t.subject||'')+'"><label class="label mt-8">Message</label><textarea class="input" id="pa-body-'+t.id+'" rows="8">'+esc(t.body||'')+'</textarea></div>';
+    else h+='<details class="mt-8"><summary class="text-sm" style="cursor:pointer;color:var(--primary-dark)">Read the message</summary><div class="text-sm mt-8 fw-700">'+esc(t.subject||'')+'</div><div class="text-sm mt-8" style="white-space:pre-wrap">'+esc(t.body||'')+'</div></details>';
+  } else if(t.status==='scheduled'){
+    h+='<div class="flex gap-8" style="flex-shrink:0;align-items:center"><span class="text-sm text-muted">Sends '+_paWhen(t.send_after)+'</span><button class="btn btn-secondary btn-sm" '+(busy?'disabled':'')+' onclick="paDecide(\''+t.id+'\',\'cancel\')">Cancel</button></div></div>';
+  } else {
+    var st={sent:['✅','Sent','var(--success)'],skipped:['⏭️','Skipped','var(--text-muted)'],cancelled:['✖️','Cancelled','var(--text-muted)'],blocked:['🛡️','Not sent','var(--warning)'],failed:['⚠️','Didn\'t go','var(--danger)']}[t.status]||['•',t.status,'inherit'];
+    h+='<div class="text-sm fw-700" style="flex-shrink:0;color:'+st[2]+'">'+st[0]+' '+st[1]+(t.sent_at?' '+_paWhen(t.sent_at):'')+'</div></div>'+
+      (t.blocked_reason?'<div class="text-sm mt-8" style="color:var(--warning)">Moti held this back: '+esc(t.blocked_reason)+'</div>':'')+
+      (t.status==='failed'&&t.error?'<div class="text-sm mt-8" style="color:var(--danger)">'+esc(String(t.error).substring(0,160))+'</div>':'');
+  }
+  return h+'</div>';
+}
+function pgToday(){
+  paLoad();
+  var all=pa.tasks||[],aw=all.filter(function(t){return t.status==='awaiting'}),sc=all.filter(function(t){return t.status==='scheduled'});
+  var done=all.filter(function(t){return ['awaiting','scheduled'].indexOf(t.status)===-1});
+  var h='<div class="main-header"><div class="flex-between" style="flex-wrap:wrap;gap:10px"><div><h1>📥 Today</h1><p>Moti\'s to-do list. Moti prepares the follow-ups, you say yes — nothing goes to a customer without your OK unless you switch a routine to automatic.</p></div>'+
+    '<div class="flex gap-8"><button class="btn btn-secondary btn-sm" onclick="paLoad(true)">↻ Refresh</button><button class="btn btn-secondary btn-sm" onclick="go(\'settings\')">⚙️ Moti settings</button></div></div></div>';
+  if(pa.loading&&!pa.tasks)return h+'<div class="card"><div class="text-sm text-muted">Loading…</div></div>';
+  if(pa.err)h+='<div class="card mb-16"><div class="text-sm" style="color:var(--danger)">'+esc(pa.err)+'</div></div>';
+  h+='<div class="card-title mb-8" style="margin-top:4px">Needs your OK'+(aw.length?' ('+aw.length+')':'')+'</div>';
+  if(aw.length)h+=aw.map(_paTaskCard).join('');
+  else h+='<div class="card mb-16"><div class="text-sm text-muted">Nothing waiting. '+(all.length?'':'Moti\'s routines — morning brief, end of day, reminders, chasing and reports — are switching on one by one in the coming updates, and what they prepare will appear here.')+'</div>'+
+    (all.length?'':'<div class="mt-8"><button class="btn btn-secondary btn-sm" '+(pa.busy==='test'?'disabled':'')+' onclick="paTest()">'+(pa.busy==='test'?'…':'Try it: send me a test')+'</button> <span class="text-sm text-muted">Moti adds a test email to yourself — nothing goes to a customer.</span></div>')+'</div>';
+  if(sc.length)h+='<div class="card-title mb-8 mt-16">Going out soon ('+sc.length+')</div>'+sc.map(_paTaskCard).join('');
+  if(done.length)h+='<div class="card-title mb-8 mt-16">Last 3 days</div>'+done.map(_paTaskCard).join('');
+  return h;
+}
+function paDashCard(){
+  var n=paAwaiting().length;if(!n)return '';
+  return '<div class="card mb-16" style="border-color:rgba(13,148,136,.35);cursor:pointer" onclick="go(\'today\')"><div class="flex-between"><div><div class="fw-800" style="color:var(--primary-dark)">📥 Moti has '+n+' thing'+(n>1?'s':'')+' ready for your OK</div><div class="text-sm text-muted">Tap to approve, edit or skip.</div></div><button class="btn btn-primary btn-sm">Open</button></div></div>';
+}
+// ---- settings ----
+function paSetLoad(){
+  if(pa.setLoaded||!currentUser||!sb)return;pa.setLoaded=true;
+  sb.from('moti_settings').select('*').eq('engineer_id',currentUser.id).maybeSingle().then(function(r){
+    var d=(!r.error&&r.data)?r.data:{};var s={};for(var k in PA_DEFAULT_SET)s[k]=(d[k]!==undefined&&d[k]!==null)?d[k]:PA_DEFAULT_SET[k];
+    s.routines=d.routines||{};pa.set=s;if(S.screen==='settings')render();
+  });
+}
+function _paMode(r){var m=pa.set&&pa.set.routines?pa.set.routines[r]:'';return m==='off'||m==='auto'?m:'ask'}
+function paSave(patch,msg){
+  if(!pa.set)return;for(var k in patch)pa.set[k]=patch[k];
+  var row={engineer_id:currentUser.id,updated_at:new Date().toISOString()};for(var k2 in PA_DEFAULT_SET)row[k2]=pa.set[k2];
+  if(row.review_url==='')row.review_url=null;
+  render();
+  sb.from('moti_settings').upsert(row,{onConflict:'engineer_id'}).then(function(r){if(r.error){toast('error','Couldn\'t save — '+r.error.message);pa.setLoaded=false;paSetLoad()}else if(msg)toast('success',msg)});
+}
+function paSetMode(r,m){var rt={};var cur=pa.set.routines||{};for(var k in cur)rt[k]=cur[k];rt[r]=m;paSave({routines:rt},m==='auto'?'Moti will do this automatically (you get 10 minutes to cancel)':m==='off'?'Turned off':'Moti will ask you first')}
+function paSetField(f,el){
+  var v=String(el.value||'').trim();
+  if(/_time$|^quiet_/.test(f)&&!/^\d{2}:\d{2}$/.test(v)){toast('error','Pick a time');return}
+  if(f==='review_url'&&v&&!/^https:\/\/\S+$/.test(v)){toast('error','Paste the full link, starting https://');return}
+  if(f==='max_per_day'||f==='max_per_week'||f==='weekly_dow')v=Number(v);
+  var p={};p[f]=v;paSave(p,'Saved');
+}
+function _paSettingsCard(){
+  paSetLoad();
+  var h='<div class="card mb-16"><div class="card-title mb-8">🤖 Moti, your assistant</div>';
+  if(!pa.set)return h+'<div class="text-sm text-muted">Loading…</div></div>';
+  var s=pa.set,ti=function(f){return '<input type="time" class="input" style="width:auto;display:inline-block" value="'+escAttr(String(s[f]||''))+'" onchange="paSetField(\''+f+'\',this)">'};
+  var sel=function(f,opts){return '<select class="input" style="width:auto;display:inline-block" onchange="paSetField(\''+f+'\',this)">'+opts.map(function(o){return '<option value="'+o[0]+'"'+(String(s[f])===String(o[0])?' selected':'')+'>'+o[1]+'</option>'}).join('')+'</select>'};
+  h+='<div class="text-sm text-muted mb-16">Choose what Moti does for you. <strong>Ask me</strong>: Moti prepares it and waits for your OK in 📥 Today. <strong>Automatic</strong>: Moti sends it, with 10 minutes to cancel. These switch on one by one in the coming updates — you\'ll get an email as each one goes live.</div>';
+  PA_ROUTINES.forEach(function(r){
+    var m=_paMode(r[0]),b=function(v,l){return '<button class="btn '+(m===v?'btn-primary':'btn-secondary')+' btn-sm" onclick="paSetMode(\''+r[0]+'\',\''+v+'\')">'+l+'</button>'};
+    h+='<div class="flex-between" style="gap:10px;padding:8px 0;border-top:1px solid var(--border);flex-wrap:wrap"><div style="min-width:0;flex:1"><div class="fw-700 text-sm">'+r[1]+'</div><div class="text-sm text-muted">'+r[2]+'</div></div><div class="flex gap-8">'+b('off','Off')+b('ask','Ask me')+b('auto','Automatic')+'</div></div>';
+  });
+  h+='<div style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px" class="text-sm">'+
+    '<div class="mb-8">☀️ Morning brief at '+ti('brief_time')+' · 🌙 End-of-day nudge at '+ti('eod_time')+'</div>'+
+    '<div class="mb-8">📊 Weekly report on '+sel('weekly_dow',[[1,'Monday'],[2,'Tuesday'],[3,'Wednesday'],[4,'Thursday'],[5,'Friday'],[6,'Saturday'],[0,'Sunday']])+' at '+ti('weekly_time')+'</div>'+
+    '<div class="mb-8">🌙 Never message customers between '+ti('quiet_start')+' and '+ti('quiet_end')+' (messages wait until morning)</div>'+
+    '<div class="mb-8">✋ At most '+sel('max_per_day',[[1,'1 message'],[2,'2 messages']])+' a day and '+sel('max_per_week',[[2,'2'],[3,'3'],[5,'5']])+' a week to any one customer</div>'+
+    '<div class="mb-8">⭐ Your Google review link (optional): <input class="input" style="max-width:360px" placeholder="https://g.page/r/…" value="'+escAttr(s.review_url||'')+'" onchange="paSetField(\'review_url\',this)"><div class="text-muted" style="font-size:11px">Without one, customers are asked to review you on HomeLinq.</div></div>'+
+  '</div></div>';
+  return h;
+}
+// ---- customer "don't contact" ----
+function paDncCard(c){
+  if(!c||!c._supaId)return '';
+  var on=!!c.doNotContact;
+  return '<div class="card mb-16" style="'+(on?'border-color:var(--warning);background:var(--warning-light)':'')+'"><div class="flex-between" style="gap:10px;flex-wrap:wrap"><div><div class="fw-700 text-sm">'+(on?'🚫 Moti won\'t send this customer reminders or follow-ups':'🤖 Moti reminders &amp; follow-ups')+'</div><div class="text-sm text-muted">'+(on?'Invoices and job emails you send yourself still go.':'Moti may remind this customer about visits, renewals and unpaid invoices, within your limits.')+'</div></div>'+
+    '<button class="btn btn-secondary btn-sm" onclick="paSetDnc(\''+escAttr(String(c._supaId))+'\','+(on?'false':'true')+')">'+(on?'Allow again':'Don\'t contact')+'</button></div></div>';
+}
+function paSetDnc(id,val){
+  sb.from('engineer_customers').update({do_not_contact:!!val}).eq('id',id).eq('engineer_id',currentUser.id).then(function(r){
+    if(r.error){toast('error','Couldn\'t save — '+r.error.message);return}
+    customers.forEach(function(c){if(String(c._supaId)===String(id))c.doNotContact=!!val});
+    if(S.selCustomer&&String(S.selCustomer._supaId)===String(id))S.selCustomer.doNotContact=!!val;
+    toast('success',val?'Moti won\'t contact this customer':'Moti can contact this customer again');render();
+  });
 }
 
 // ===== R3: Navigate · arrival time to the customer · I've arrived · Running late =====
@@ -8070,7 +8227,7 @@ function pgDash(){
   var todayDisplay=fullDay(todayKey)+', '+fmtDate(todayKey);
   var taxYearStart=new Date().getMonth()>=3?new Date().getFullYear():new Date().getFullYear()-1;
   var taxYearLabel=taxYearStart+'/'+(taxYearStart+1).toString().slice(2);
-  return whatsNewCard()+'<div class="main-header"><div class="flex-between"><div><h1>'+greetWord+', '+firstName+'</h1><p>'+todayDisplay+' — '+tj.length+' jobs planned today</p></div><button class="btn btn-primary" onclick="go(\'voiceLog\')">🎙️ Log Job</button></div></div>'+
+  return whatsNewCard()+paDashCard()+'<div class="main-header"><div class="flex-between"><div><h1>'+greetWord+', '+firstName+'</h1><p>'+todayDisplay+' — '+tj.length+' jobs planned today</p></div><button class="btn btn-primary" onclick="go(\'voiceLog\')">🎙️ Log Job</button></div></div>'+
     '<div class="stats-grid">'+
     '<div class="card stat-card"><div class="stat-label">Today\'s Jobs</div><div class="stat-value">'+done+'/'+tj.length+'</div><div class="progress-bar"><div class="progress-fill" style="width:'+(tj.length?done/tj.length*100:0)+'%;background:var(--primary)"></div></div></div>'+
     '<div class="card stat-card"><div class="stat-label">Today\'s Revenue</div><div class="stat-value">£'+todayRev+'</div><div class="stat-change">of £'+todayTotal+' planned</div></div>'+
@@ -8908,7 +9065,7 @@ function pgCustDetail(){
       var pm=inv.paidMethod?paymentMethods[inv.paidMethod]:null;
       return '<div style="display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid rgba(0,0,0,.08)"><div style="flex:1"><div class="fw-700" style="font-size:13px">'+inv.id+' — '+esc(inv.desc)+'</div><div class="text-sm text-muted">Sent '+inv.date+' · '+age+' days ago'+(inv.chaseCount?' · '+inv.chaseCount+' reminder'+(inv.chaseCount>1?'s':'')+' sent':'')+'</div></div><div class="fw-800" style="font-size:15px;color:#92400E">£'+(inv.amt+inv.vat).toFixed(2)+'</div><div class="flex gap-8"><button class="btn btn-success btn-sm" onclick="event.stopPropagation();markInvPaid(\''+inv.id+'\',\'manual\')" style="padding:4px 8px;font-size:11px">✓ Paid</button><button class="btn btn-sm btn-secondary" onclick="event.stopPropagation();go(\'invoiceDetail\',{iid:\''+inv.id+'\'})" style="padding:4px 8px;font-size:11px">View</button></div></div>';
     }).join('')+'</div>':'')+
-    '<div class="grid-2"><div class="card"><div class="card-title mb-16">'+(isComp?'Company':'Contact')+' Details</div>'+
+    paDncCard(c)+'<div class="grid-2"><div class="card"><div class="card-title mb-16">'+(isComp?'Company':'Contact')+' Details</div>'+
     (c.email?'<div class="field"><div class="label">'+(isComp?'Invoicing ':'')+'Email</div><div style="display:flex;align-items:center;gap:8px"><span>'+esc(c.email)+'</span></div></div>':
     '<div class="field"><div class="label">Email</div><div style="color:var(--warning);font-weight:700">⚠️ No email — <a href="#" onclick="event.preventDefault();toast(\'success\',\'Edit form would open\')" style="color:var(--primary)">add one</a> to send invoices automatically</div></div>')+
     '<div class="field"><div class="label">Phone</div><div>'+(c.phone||'—')+'</div></div>'+
@@ -9914,7 +10071,7 @@ function _bkSettingsCard(){
     '<div class="card mb-16"><div class="card-title mb-8">🧭 Navigation app</div><div class="text-sm text-muted mb-8">Which app opens when you tap Navigate on a job.</div><div class="flex gap-8" style="flex-wrap:wrap">'+
       [['google','Google Maps'],['waze','Waze'],['apple','Apple Maps'],['ask','Ask each time']].map(function(o){return '<button class="btn '+((S.engineer.navApp||'ask')===o[0]?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'nav_app\',\''+o[0]+'\')">'+o[1]+'</button>'}).join('')+'</div></div>'+
     '<div class="card mb-16"><div class="card-title mb-8">📣 HomeLinq update emails</div><div class="text-sm text-muted mb-8">A short email when we add something new to HomeLinq Pro — at most once a week. Emails about your jobs, invoices and account are always sent.</div>'+
-    '<div class="flex gap-8"><button class="btn '+(S.engineer.productEmails!==false?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'product_emails\',true)">Send me updates</button><button class="btn '+(S.engineer.productEmails===false?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'product_emails\',false)">No thanks</button></div></div>';
+    '<div class="flex gap-8"><button class="btn '+(S.engineer.productEmails!==false?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'product_emails\',true)">Send me updates</button><button class="btn '+(S.engineer.productEmails===false?'btn-primary':'btn-secondary')+' btn-sm" onclick="booksSaveSetting(\'product_emails\',false)">No thanks</button></div></div>'+_paSettingsCard();
 }
 function _bkFileBase(d){var r=d.period;return 'HomeLinq-books_'+r.from+'_to_'+r.to}
 function _bkSave(blob,name){var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();document.body.removeChild(a);setTimeout(function(){URL.revokeObjectURL(a.href)},2000)}
@@ -12297,7 +12454,7 @@ function loadEngineerCustomers() {
         id: c.id, _supaId: c.id, linkedCustomerId: c.linked_customer_id || null,
         name: _nm, ini: (_nm || 'XX').split(' ').map(function(w){return w[0]||''}).join('').substring(0,2).toUpperCase(),
         addr: c.address || '', email: c.email || '', phone: c.phone || '',
-        postcode: c.postcode || '', houseNumber: c.house_number || '',
+        postcode: c.postcode || '', houseNumber: c.house_number || '', doNotContact: !!c.do_not_contact,
         boiler: c.boiler || '—', company: c.is_company ? _nm : '',
         contactPerson: c.contact_person || '', refPrefix: c.ref_prefix || '',
         last: '', next: '', jobs: 0, spent: 0, c: c.is_company ? 'purple' : 'teal', isCompany: !!c.is_company, hist: [],

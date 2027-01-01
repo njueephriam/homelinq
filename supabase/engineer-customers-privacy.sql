@@ -398,3 +398,13 @@ alter table public.jobs add column if not exists arrived_at timestamptz;
 -- once after the day's last job by the app); otherwise the old estimate out-and-back, now using coalesce(nullif(estimated_miles,0), miles, 0)
 -- (estimated_miles defaults to 0, which previously stopped Moti-completed jobs logging any mileage).
 -- Tested (rolled back): road miles 12.3 out / 0 back · estimate 4 / 4 · no miles → no row.
+
+-- ===== 1 Jan 2027 · Moti PA — PA-1 foundation (applied live) =====
+-- pa1_foundation_tasks_settings: moti_settings (per-engineer routines Off/Ask/Auto, times, quiet hours, contact limits, review link; RLS own rows);
+--   moti_tasks (Moti's to-do list: draft, recipient, reason, status awaiting/scheduled/sent/skipped/cancelled/blocked/failed, send_after, dedupe_key; engineers read own, no direct writes);
+--   engineer_customers.do_not_contact + contact_token (customer opt-out link); moti_task_decide(id, approve|skip|cancel, subject, body) guarded by auth.uid();
+--   private.app_secrets (scheduler key, not reachable through the API) + moti_pa_key_ok().
+-- pa1b_decide_logs_approved: decide logs kind 'approved'/'declined' to moti_activity.
+-- pa1c_cron_every_15_min: pg_cron enabled; job 'moti-pa-tick' */15 * * * * → private.moti_pa_tick() → POST moti-pa {action:'tick'} with x-moti-pa-key.
+-- pa1d_key_check_service_role: grant execute on moti_pa_key_ok to service_role.
+-- Edge function moti-pa v1 (verify_jwt false; own checks: scheduler key for tick, engineer login for test_task, contact token for stop link).
