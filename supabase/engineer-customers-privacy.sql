@@ -417,3 +417,12 @@ alter table public.jobs add column if not exists arrived_at timestamptz;
 -- Spare key pair generated in pa1e removed from private.app_secrets — moti-pa uses the existing VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY
 --   project secrets (public key = moti/config.js), so one phone subscription serves the Moti widget and Moti PA.
 -- Edge function moti-pa v3: push to the engineer's devices; tick notifies once per new awaiting task (not in quiet hours); test_push action.
+
+-- ===== 1 Jan 2027 · T1 duplicates & search (applied live) =====
+-- dup_t1a: invoices.site_address/site_postcode (filled from the job where there is one), invoices+jobs dup_status (possible|duplicate|not_duplicate),
+--   dup_of, dup_marked_at; normalisers dup_norm_name/pc/text, dup_find_pc, dup_house; duplicates can't be chased (trigger).
+-- dup_t1b: get_books leaves marked duplicates out of income, owed, job costs and mileage (anchor-checked in-place edit).
+-- dup_t1c–e: find_duplicates(kind, filters) — rule-based groups (old-system number, identical, same day, a few days apart, same property); UK dates.
+-- dup_t1f: search_records(p) — customers/invoices/jobs by name, postcode, address, number, email, phone, dates, amount, status, label;
+--   dup_mark(kind, ids, status, original, via) — owner-checked, the original is settled too, chasing stopped; logs unless via = 'moti'.
+-- Edge function moti-engineer v24 (Supabase version 25): split into index.ts + tools.ts + config.ts.

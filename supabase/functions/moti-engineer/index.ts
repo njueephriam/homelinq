@@ -9,11 +9,14 @@
 //      log_job_expense, upsert_boiler_passport, save_imported_certificate, attach_photo_to_job, add_job_note
 // v21: parts log — log_parts (receipt lines into the engineer's parts list) and find_part_prices (own prices + anonymous shared range)
 // v23: imported invoices (from an old system) are never chased — list_invoices marks them, chase_payment refuses them
+// v24: duplicates & search — search_records (name, postcode, address, number, date, amount), find_duplicates (side-by-side groups, dup_card for the app),
+//      mark_duplicates (approval; marked duplicates leave the books), list_* show the duplicate label, send/chase refuse duplicates
 // v22: check_online_prices — public prices from UK merchants' websites via the parts-finder function (same cache + daily limit)
-// Secret required: ANTHROPIC_API_KEY
-// Optional secrets for push: VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT
+// Settings read from the environment live in config.ts
 // ============================================================
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { READ_TOOLS, WRITE_TOOLS } from "./tools.ts";
+import { SUPABASE_URL, ANON, SERVICE, aiHeaders, sendPush } from "./config.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -21,77 +24,13 @@ const CORS = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 const MODEL = "claude-haiku-4-5-20251001";
-const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
-const ANON = Deno.env.get("SUPABASE_ANON_KEY")!;
-const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const DAILY_AI_CALLS = 300;
 const MAX_IMAGE_B64 = 2200000; // ~1.6 MB image
-const VAPID_PUBLIC = Deno.env.get("VAPID_PUBLIC_KEY") || "";
-const VAPID_PRIVATE = Deno.env.get("VAPID_PRIVATE_KEY") || "";
-const VAPID_SUBJECT = Deno.env.get("VAPID_SUBJECT") || "mailto:hello@homelinq.co.uk";
 
 function json(b: unknown, s = 200): Response {
   return new Response(JSON.stringify(b), { status: s, headers: { ...CORS, "Content-Type": "application/json" } });
 }
 
-const READ_TOOLS = [
-  { name: "list_jobs", description: "List the engineer's jobs, soonest first. Optional status filter.",
-    input_schema: { type: "object", properties: { status: { type: "string", enum: ["upcoming","in_progress","completed","cancelled"] }, limit: { type: "number" } } } },
-  { name: "list_invoices", description: "List the engineer's invoices, newest first. Optional status filter.",
-    input_schema: { type: "object", properties: { status: { type: "string", enum: ["unpaid","paid","overdue","cancelled"] }, limit: { type: "number" } } } },
-  { name: "list_quotes", description: "List the engineer's quotes, newest first.",
-    input_schema: { type: "object", properties: { limit: { type: "number" } } } },
-  { name: "list_reminders", description: "List the engineer's service reminders, soonest due first.",
-    input_schema: { type: "object", properties: { limit: { type: "number" } } } },
-  { name: "list_cp12", description: "List the engineer's CP12 gas safety certificates, soonest expiry first.",
-    input_schema: { type: "object", properties: { limit: { type: "number" } } } },
-  { name: "list_boiler_passports", description: "List boiler passports. Optional text search on the address.",
-    input_schema: { type: "object", properties: { search: { type: "string" }, limit: { type: "number" } } } },
-  { name: "financial_summary", description: "The engineer's books between two dates (YYYY-MM-DD) — the same figures as the Accounting page: turnover (income received), expenses claimed by Self Assessment box, mileage allowance, platform fees, net profit, VAT charged and reclaimable, money owed. The UK tax year runs 6 April to 5 April.",
-    input_schema: { type: "object", properties: { from_date: { type: "string" }, to_date: { type: "string" } }, required: ["from_date","to_date"] } },
-  { name: "find_part_prices", description: "Search the engineer's own parts list (built from their receipts): what they paid per item before VAT, when and where, the cheapest supplier in the last year, and — only when at least 3 engineers have shared prices for that maker's part number — the anonymous typical price range. Use for 'what did I pay for…', 'where's cheapest for…', or to price a quote from real costs.",
-    input_schema: { type: "object", properties: { query: { type: "string", description: "part name, maker's part number or merchant code" } }, required: ["query"] } },
-  { name: "check_online_prices", description: "Look up PUBLIC online prices for a part on UK merchants' websites (Screwfix, Toolstation, City Plumbing, Plumb Center, Wolseley, PlumbNation, BES, heating spares shops…). Takes up to a minute and uses one of the engineer's 30 daily checks (results are shared for 24 hours). Only use when the engineer asks where to buy, what it costs online/elsewhere, or asks you to check prices — not for every parts question. Give the maker's part number whenever you know it.",
-    input_schema: { type: "object", properties: { name: { type: "string" }, manufacturer: { type: "string" }, part_number: { type: "string", description: "manufacturer's part number" } }, required: ["name"] } },
-  { name: "open_import_wizard", description: "Show the engineer a button in this chat that opens HomeLinq's import wizard, to bring in customers, jobs, invoices, certificates and expenses from another system or spreadsheet. Use it whenever they want to import, migrate, move over from another platform or upload their records. Call it together with your reply.",
-    input_schema: { type: "object", properties: {} } },
-];
-
-const WRITE_TOOLS = [
-  { name: "create_invoice", description: "Create a new invoice (status: unpaid) for a customer. amount is the price BEFORE VAT. If the engineer is VAT-registered you must ask them which VAT rate to use (20%, 5% or no VAT) — never assume.",
-    input_schema: { type: "object", properties: { customer_name: { type: "string" }, customer_email: { type: "string" }, description: { type: "string" }, amount: { type: "number", description: "price before VAT" }, vat_rate: { type: "number", enum: [0, 5, 20], description: "VAT-registered engineers only: the rate they chose" }, due_date: { type: "string" } }, required: ["customer_name","description","amount"] } },
-  { name: "complete_job", description: "Complete one of the engineer's jobs the full way, exactly like the app: marks it completed, creates its invoice (job price plus billable parts), logs the mileage and sets the annual service reminder. Use the job id from list_jobs. If the engineer is VAT-registered, ask which VAT rate (20%, 5% or no VAT) first.",
-    input_schema: { type: "object", properties: { job_id: { type: "string" }, customer_name: { type: "string" }, vat_rate: { type: "number", enum: [0, 5, 20] } }, required: ["job_id"] } },
-  { name: "send_invoice", description: "Email an existing invoice to the customer. Use the invoice id from list_invoices.",
-    input_schema: { type: "object", properties: { invoice_id: { type: "string" }, customer_name: { type: "string" } }, required: ["invoice_id"] } },
-  { name: "chase_payment", description: "Send the customer a polite payment reminder for an unpaid invoice. Use the invoice id from list_invoices.",
-    input_schema: { type: "object", properties: { invoice_id: { type: "string" }, customer_name: { type: "string" } }, required: ["invoice_id"] } },
-  { name: "update_job_status", description: "Change the status of one of the engineer's jobs (upcoming, in progress or cancelled). To complete a job use complete_job instead.",
-    input_schema: { type: "object", properties: { job_id: { type: "string" }, status: { type: "string", enum: ["upcoming","in_progress","completed","cancelled"] } }, required: ["job_id","status"] } },
-  { name: "create_quote", description: "Create a draft quote for a customer.",
-    input_schema: { type: "object", properties: { customer_name: { type: "string" }, diagnosis: { type: "string" }, parts_cost: { type: "number" }, labour_cost: { type: "number" } }, required: ["customer_name","diagnosis","parts_cost","labour_cost"] } },
-  { name: "log_expense", description: "Log a general business expense in the engineer's books. amount is the total paid (including any VAT). Pick the HMRC category that fits: cogs = parts & materials, fuel, van = van costs, tools = tools & equipment, insurance, phone = phone & internet, clothing = workwear & PPE, training = training & CPD, office = office & admin, subscriptions, professional = accountant/legal/professional fees, other.",
-    input_schema: { type: "object", properties: { date: { type: "string" }, description: { type: "string" }, amount: { type: "number" }, category: { type: "string", enum: ["cogs","fuel","van","tools","insurance","phone","clothing","training","office","subscriptions","professional","other"] }, vat: { type: "number", description: "VAT included in the amount, if the receipt shows it" } }, required: ["date","description","amount","category"] } },
-  { name: "log_job_expense", description: "Log a cost against one of the engineer's jobs (parts, materials) — e.g. from a receipt photo. amount is the total paid including VAT. billable = re-charged to the customer (default true). Use the job id from list_jobs.",
-    input_schema: { type: "object", properties: { job_id: { type: "string" }, customer_name: { type: "string" }, description: { type: "string" }, amount: { type: "number" }, vat: { type: "number" }, category: { type: "string", enum: ["cogs","fuel","van","tools","insurance","phone","clothing","training","office","subscriptions","professional","other"] }, billable: { type: "boolean" } }, required: ["job_id","description","amount"] } },
-  { name: "upsert_boiler_passport", description: "Create or update the boiler passport for a property from a boiler data plate: make, model, serial number, GC number, fuel, output. Only include details you could actually read.",
-    input_schema: { type: "object", properties: { address: { type: "string" }, postcode: { type: "string" }, house_number: { type: "string" }, boiler_make: { type: "string" }, boiler_model: { type: "string" }, serial_number: { type: "string" }, gc_number: { type: "string" }, fuel_type: { type: "string" }, output_kw: { type: "number" }, install_date: { type: "string" } }, required: ["address","boiler_make"] } },
-  { name: "save_imported_certificate", description: "Save an old paper gas safety certificate (from a photo) as an IMPORTED, read-only record. It keeps the ORIGINAL engineer's name, Gas Safe number, dates and certificate number — it is never re-issued under this engineer. Only include details you could read.",
-    input_schema: { type: "object", properties: { certificate_number: { type: "string" }, cert_type: { type: "string", enum: ["domestic","non_domestic","oil","warning","commissioning"] }, property_address: { type: "string" }, issue_date: { type: "string" }, expiry_date: { type: "string" }, landlord_name: { type: "string" }, tenant_name: { type: "string" }, original_engineer_name: { type: "string" }, original_gas_safe_number: { type: "string" }, result: { type: "string", enum: ["PASS","FAIL"] } }, required: ["property_address","issue_date"] } },
-  { name: "attach_photo_to_job", description: "Keep the photo the engineer just sent, attached privately to a job (or as a receipt). Only when a photo was sent in this message.",
-    input_schema: { type: "object", properties: { job_id: { type: "string" }, customer_name: { type: "string" }, kind: { type: "string", enum: ["receipt","data_plate","fault","site","certificate"] }, caption: { type: "string" } }, required: ["kind"] } },
-  { name: "add_job_note", description: "Add a dated note to one of the engineer's jobs (e.g. what a photo shows, readings, advice given).",
-    input_schema: { type: "object", properties: { job_id: { type: "string" }, customer_name: { type: "string" }, note: { type: "string" } }, required: ["job_id","note"] } },
-  { name: "log_parts", description: "Add the parts bought on a receipt or merchant invoice to the engineer's parts list with the prices paid, so they can look prices up later and reuse them in quotes. unit_price is per item BEFORE VAT; vat is the VAT for that line. Include the maker's part number and the merchant's own code when printed.",
-    input_schema: { type: "object", properties: { supplier: { type: "string" }, branch: { type: "string" }, date: { type: "string", description: "YYYY-MM-DD" }, job_id: { type: "string" },
-      lines: { type: "array", maxItems: 40, items: { type: "object", properties: { name: { type: "string" }, manufacturer: { type: "string" }, part_number: { type: "string" }, supplier_code: { type: "string" }, qty: { type: "number" }, unit_price: { type: "number" }, vat: { type: "number" } }, required: ["name","unit_price"] } } }, required: ["supplier","lines"] } },
-  { name: "log_mileage", description: "Log a mileage entry.",
-    input_schema: { type: "object", properties: { date: { type: "string" }, miles: { type: "number" }, from_location: { type: "string" }, to_location: { type: "string" } }, required: ["date","miles"] } },
-  { name: "create_reminder", description: "Create a service reminder for a customer.",
-    input_schema: { type: "object", properties: { customer_name: { type: "string" }, service_type: { type: "string" }, due_date: { type: "string" }, message: { type: "string" } }, required: ["customer_name","service_type","due_date"] } },
-  { name: "add_boiler_history", description: "Add a service or repair record to a boiler passport.",
-    input_schema: { type: "object", properties: { passport_id: { type: "string" }, service_type: { type: "string" }, service_date: { type: "string" }, notes: { type: "string" } }, required: ["passport_id","service_type","service_date"] } },
-];
 const WRITE_NAMES = new Set(WRITE_TOOLS.map((t) => t.name));
 const EXP_CATS: Record<string, string> = { cogs: "Parts & Materials", fuel: "Fuel", van: "Van Costs", tools: "Tools & Equipment", insurance: "Insurance", phone: "Phone & Internet", clothing: "Workwear & PPE", training: "Training & CPD", office: "Office & Admin", subscriptions: "Subscriptions", professional: "Professional Fees", other: "Other" };
 const VAT_RATES = [0, 5, 20];
@@ -107,6 +46,11 @@ function checkWrite(name: string, input: any, vatReg: boolean): string {
   if (name === "log_expense" && !EXP_CATS[input.category]) input.category = "other";
   if (name === "log_job_expense") { if (!EXP_CATS[input.category]) input.category = "cogs"; if (!vatReg) input.vat = 0; if (Number(input.vat) > Number(input.amount)) return "The VAT can't be more than the amount — check the receipt."; }
   if (name === "log_parts" && (!Array.isArray(input.lines) || !input.lines.length)) return "There are no parts to add — list each item with its price.";
+  if (name === "mark_duplicates") {
+    if (!Array.isArray(input.ids) || !input.ids.length) return "Say which records to label (their ids from find_duplicates or search_records).";
+    if (input.status === "duplicate" && !input.original_id) return "Ask the engineer which one is the original (the one that stays in the books) before marking the others as duplicates.";
+    if (input.status === "duplicate" && input.ids.indexOf(input.original_id) !== -1) return "The original can't be in the list of duplicates — leave it out of ids.";
+  }
   if (name === "save_imported_certificate" && !/^\d{4}-\d{2}-\d{2}$/.test(String(input.issue_date || ""))) return "Give the issue date as YYYY-MM-DD (read it from the certificate), or ask the engineer.";
   return "";
 }
@@ -116,12 +60,12 @@ async function runRead(sb: any, name: string, input: any, token = "") {
   const lim = Math.min(Number(input?.limit) || 20, 50);
   try {
     if (name === "list_jobs") {
-      let q = sb.from("jobs").select("id,job_number,customer_name,address,description,scheduled_date,scheduled_time,status,price,amount").order("scheduled_date", { ascending: true }).limit(lim);
+      let q = sb.from("jobs").select("id,job_number,customer_name,address,postcode,description,scheduled_date,scheduled_time,status,price,amount,dup_status").order("scheduled_date", { ascending: true }).limit(lim);
       if (input.status) q = q.eq("status", input.status);
       const { data, error } = await q; return error ? { error: error.message } : data;
     }
     if (name === "list_invoices") {
-      let q = sb.from("invoices").select("id,invoice_number,customer_name,customer_email,description,total,status,due_date,sent_date,chase_count,created_at,import_batch_id,meta").order("created_at", { ascending: false }).limit(lim);
+      let q = sb.from("invoices").select("id,invoice_number,customer_name,customer_email,description,total,status,due_date,sent_date,chase_count,created_at,import_batch_id,meta,dup_status,site_address,site_postcode").order("created_at", { ascending: false }).limit(lim);
       if (input.status) q = q.eq("status", input.status);
       const { data, error } = await q; if (error) return { error: error.message };
       return (data || []).map((i: any) => { const imported = !!(i.import_batch_id || (i.meta && i.meta.imported)); const { meta: _m, import_batch_id: _b, ...rest } = i; return { ...rest, invoice_date: i.sent_date, imported, ...(imported ? { note: "imported from old system — never chase" } : {}) }; });
@@ -161,6 +105,24 @@ async function runRead(sb: any, name: string, input: any, token = "") {
       if (d.error) return { error: d.error };
       return { online_prices: (d.results || []).map((x: any) => ({ shop: x.shop, product: x.title, price: x.price, vat: x.vat === "inc" ? "inc VAT" : x.vat === "ex" ? "ex VAT" : "VAT not stated", before_vat: x.price_ex_vat, in_stock: x.in_stock, link: x.url, price_seen_on_page: x.seen_on_page })),
         finder_note: d.note || "", checked_at: d.checked_at, note: "PUBLIC online prices (not the engineer's trade prices). Tell them to confirm on the shop's site before buying." };
+    }
+    if (name === "search_records") {
+      const p: any = {}; for (const k of ["kind","name","postcode","address","number","email","phone","from","to","amount","min","max","status","dup_status","limit"]) if (input[k] !== undefined && input[k] !== null && input[k] !== "") p[k] = input[k];
+      const { data, error } = await sb.rpc("search_records", { p });
+      if (error) return { error: error.message };
+      const trim = (r: any) => { const o: any = {}; for (const k in r) if (r[k] !== null && r[k] !== "" && r[k] !== false) o[k] = k === "description" ? String(r[k]).slice(0, 80) : r[k]; return o; };
+      return { customers: { count: data.customers.count, rows: (data.customers.rows || []).map(trim) }, invoices: { count: data.invoices.count, totals: data.invoices.totals, rows: (data.invoices.rows || []).map(trim) }, jobs: { count: data.jobs.count, rows: (data.jobs.rows || []).map(trim) },
+        note: "Counts are all matches; rows are the first " + (p.limit || 25) + ". Marked duplicates are left out of invoice totals." };
+    }
+    if (name === "find_duplicates") {
+      const kind = ["invoices","jobs","customers"].indexOf(input.kind) !== -1 ? input.kind : "invoices";
+      const f: any = {}; for (const k of ["customer","postcode","from","to","include_reviewed"]) if (input[k] !== undefined && input[k] !== null && input[k] !== "") f[k] = input[k];
+      const { data, error } = await sb.rpc("find_duplicates", { p_kind: kind, p_filters: f });
+      if (error) return { error: error.message };
+      const groups = (data.groups || []).slice(0, 12).map((g: any, gi: number) => ({ group: gi + 1, level: g.level, reason: g.reason,
+        members: (g.members || []).map((m: any) => { const o: any = {}; for (const k in m) if (m[k] !== null && m[k] !== "" && m[k] !== false) o[k] = k === "description" ? String(m[k]).slice(0, 70) : m[k]; return o; }) }));
+      return { __dup_card: { kind, filters: f, summary: data.summary, marked: data.marked || null }, summary: data.summary, marked: data.marked, groups_shown: groups.length, groups,
+        note: "Groups are sorted most likely first. The engineer sees buttons to open every group side by side and download a report — point them there rather than listing every group." };
     }
     if (name === "financial_summary") {
       const { data, error } = await sb.rpc("get_books", { p_from: input.from_date, p_to: input.to_date, p_lines: false });
@@ -204,6 +166,7 @@ async function runWrite(sb: any, engineerId: string, engName: string, token: str
     if (name === "send_invoice") {
       const { data: inv, error: ie } = await sb.from("invoices").select("*").eq("id", input.invoice_id).single();
       if (ie || !inv) return { error: "I couldn't find that invoice." };
+      if (inv.dup_status === "duplicate") return { error: "That invoice is marked as a duplicate, so I won't send it. If that's wrong, clear the duplicate label first." };
       if (!inv.customer_email) return { error: "That invoice has no customer email saved, so I can't send it. Add the email to the invoice first." };
       const ok = await sendEmail({ to: inv.customer_email, subject: "Invoice " + (inv.invoice_number || "") + " from " + engName, type: "invoice", from_name: engName,
         data: { invoice_id: inv.invoice_number || inv.id, engineer_name: engName, customer_name: inv.customer_name, amount: inv.amount, total: inv.total, vat: inv.vat, vat_inclusive: Number(inv.vat || 0) > 0, description: inv.description, due_date: inv.due_date } }, token);
@@ -211,9 +174,15 @@ async function runWrite(sb: any, engineerId: string, engName: string, token: str
       await sb.from("invoices").update({ sent_date: new Date().toISOString() }).eq("id", inv.id);
       return { sent: "invoice", to: inv.customer_email, customer: inv.customer_name, total: inv.total };
     }
+    if (name === "mark_duplicates") {
+      const { data, error } = await sb.rpc("dup_mark", { p_kind: input.kind, p_ids: input.ids, p_status: input.status, p_original: input.status === "duplicate" ? input.original_id : (input.original_id || null), p_via: "moti" });
+      if (error) return { error: String(error.message || "").replace(/^.*?: /, "") };
+      return { marked: data.count, status: data.status, summary: data.summary, id: input.ids[0] };
+    }
     if (name === "chase_payment") {
       const { data: inv, error: ie } = await sb.from("invoices").select("*").eq("id", input.invoice_id).single();
       if (ie || !inv) return { error: "I couldn't find that invoice." };
+      if (inv.dup_status === "duplicate") return { error: "That invoice is marked as a duplicate, so it's left out of the books and never chased. If that's wrong, clear the duplicate label first." };
       if (inv.status === "paid") return { error: "That invoice is already marked as paid — no need to chase it." };
       if (inv.import_batch_id || (inv.meta && inv.meta.imported)) return { error: "That's an imported invoice from your old system — HomeLinq never chases those. If it was paid, mark it paid; if it's genuinely still owed, contact the customer yourself." };
       if (!inv.customer_email) return { error: "That invoice has no customer email saved, so I can't send a reminder." };
@@ -319,6 +288,11 @@ function summarise(tool: string, input: any): string {
   if (tool === "create_quote") return "Create a draft quote for " + input.customer_name + " — £" + (Number(input.parts_cost) + Number(input.labour_cost)) + " (parts £" + input.parts_cost + " + labour £" + input.labour_cost + ")";
   if (tool === "log_expense") return "Log an expense — \"" + input.description + "\" — £" + input.amount + " on " + input.date + " (" + (EXP_CATS[input.category] || "Other") + ")";
   if (tool === "log_mileage") return "Log " + input.miles + " miles on " + input.date;
+  if (tool === "mark_duplicates") { const n = Array.isArray(input.ids) ? input.ids.length : 0; const what = (input.kind === "jobs" ? "job" : "invoice") + (n === 1 ? "" : "s"); const nums = Array.isArray(input.numbers) && input.numbers.length ? " (" + input.numbers.slice(0, 6).join(", ") + (input.numbers.length > 6 ? "…" : "") + ")" : "";
+    if (input.status === "duplicate") return "Mark " + n + " " + what + nums + " as duplicate" + (n === 1 ? "" : "s") + " of " + (input.original_number || "the original") + " — they stay visible but are left out of your books, tax and chasing";
+    if (input.status === "not_duplicate") return "Mark " + n + " " + what + nums + " as not duplicates — Moti won't flag them again";
+    if (input.status === "possible") return "Flag " + n + " " + what + nums + " as possible duplicates to check later";
+    return "Remove the duplicate label from " + n + " " + what + nums; }
   if (tool === "log_parts") { const ls = Array.isArray(input.lines) ? input.lines : []; return "Add " + ls.length + " part" + (ls.length === 1 ? "" : "s") + " from " + input.supplier + " to your parts list (" + ls.slice(0, 2).map((l: any) => l.name + " £" + Number(l.unit_price || 0).toFixed(2)).join(", ") + (ls.length > 2 ? ", …" : "") + ")"; }
   if (tool === "log_job_expense") return "Log £" + Number(input.amount || 0).toFixed(2) + (Number(input.vat) ? " (VAT £" + Number(input.vat).toFixed(2) + ")" : "") + " — \"" + input.description + "\" to the job" + (input.customer_name ? " for " + input.customer_name : "") + (input.billable === false ? " (not re-charged)" : "");
   if (tool === "upsert_boiler_passport") return "Save the boiler details (" + [input.boiler_make, input.boiler_model].filter(Boolean).join(" ") + (input.gc_number ? ", GC " + input.gc_number : "") + (input.serial_number ? ", serial " + input.serial_number : "") + ") to the boiler passport for " + input.address;
@@ -339,13 +313,14 @@ function pushMessageFor(tool: string, r: any): string {
   if (tool === "create_quote") return "Quote drafted for " + (r.customer_name || "your customer") + (r.total != null ? " — £" + r.total : "");
   if (tool === "log_expense") return "Expense logged" + (r.amount != null ? " — £" + r.amount : "");
   if (tool === "log_mileage") return "Mileage logged" + (r.miles != null ? " — " + r.miles + " miles" : "");
+  if (tool === "mark_duplicates") return r.summary || "Duplicate labels updated";
   if (tool === "log_parts") return "Added " + (r.logged || 0) + " part(s) to your parts list";
   if (tool === "create_reminder") return "Service reminder set for " + (r.customer_name || "your customer");
   if (tool === "add_boiler_history") return "Boiler passport updated";
   return "Moti finished the task you asked for.";
 }
 
-const TOOL_TABLE: Record<string, string> = { create_invoice: "invoices", complete_job: "invoices", send_invoice: "invoices", chase_payment: "invoices", update_job_status: "jobs", create_quote: "quotes", log_expense: "general_expenses", log_job_expense: "job_expenses", log_mileage: "mileage_log", create_reminder: "reminders", add_boiler_history: "boiler_history", upsert_boiler_passport: "boiler_passports", save_imported_certificate: "cp12_certificates", attach_photo_to_job: "job_photos", add_job_note: "jobs", log_parts: "part_prices" };
+const TOOL_TABLE: Record<string, string> = { mark_duplicates: "invoices", create_invoice: "invoices", complete_job: "invoices", send_invoice: "invoices", chase_payment: "invoices", update_job_status: "jobs", create_quote: "quotes", log_expense: "general_expenses", log_job_expense: "job_expenses", log_mileage: "mileage_log", create_reminder: "reminders", add_boiler_history: "boiler_history", upsert_boiler_passport: "boiler_passports", save_imported_certificate: "cp12_certificates", attach_photo_to_job: "job_photos", add_job_note: "jobs", log_parts: "part_prices" };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function recordIdFor(tool: string, input: any, r: any): string | null {
   const c = [r && r.id, tool === "send_invoice" || tool === "chase_payment" ? input.invoice_id : null, tool === "update_job_status" ? input.job_id : null];
@@ -357,30 +332,6 @@ function amountFor(tool: string, input: any, r: any): number | null {
   if (tool === "log_expense" || tool === "log_job_expense") return Number(input.amount) || null;
   if (tool === "create_quote" && r && r.total != null) return Number(r.total) || null;
   return null;
-}
-
-async function sendPush(sb: any, title: string, bodyText: string): Promise<void> {
-  if (!VAPID_PUBLIC || !VAPID_PRIVATE) return;
-  try {
-    const { data } = await sb.from("push_subscriptions").select("id,subscription");
-    if (!data || !data.length) return;
-    const mod: any = await import("npm:web-push@3.6.7");
-    const webpush: any = mod.default || mod;
-    webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC, VAPID_PRIVATE);
-    const payload = JSON.stringify({ title, body: bodyText, url: "moti.html" });
-    for (const row of data) {
-      try {
-        await webpush.sendNotification(row.subscription, payload);
-      } catch (err: any) {
-        const code = err && err.statusCode;
-        if (code === 404 || code === 410) {
-          await sb.from("push_subscriptions").delete().eq("id", row.id);
-        }
-      }
-    }
-  } catch (_e) {
-    console.error("push send skipped:", _e);
-  }
 }
 
 Deno.serve(async (req: Request) => {
@@ -464,6 +415,8 @@ Deno.serve(async (req: Request) => {
       "SAFETY: never state whether an installation is safe or unsafe, and never classify it (Immediately Dangerous / At Risk / Not to Current Standards). That is " + firstName + "'s professional judgement under the Gas Industry Unsafe Situations Procedure. You may point out what you can see (e.g. corrosion, staining, a damaged flue) and suggest they check it.",
       "PARTS & PRICES: when asked what something costs, where it's cheapest, or to price a job, call find_part_prices first. Quote their own recent prices (per item, before VAT) with supplier and date; mention the anonymous shared range only when it is provided. Never invent prices. If they ask where to buy or what it costs online, call check_online_prices (it takes up to a minute — say you're checking) and lay it out as: their own last price → other engineers' range (if any) → public online prices, cheapest first, with shop, price and whether it's inc/ex VAT. Online prices are public, not trade prices — say to confirm on the shop's site. If the finder's note says the part number looks wrong, tell them.",
       "IMPORTED INVOICES: invoices marked imported came from the engineer's old system. Never propose chase_payment for them and don't count them as money to chase; if they look unpaid, suggest the engineer marks them paid or checks them.",
+      "FINDING THINGS: for any lookup — a customer, what someone owes, an invoice number, everything at a postcode or address, invoices on a date or of an amount — call search_records (combine filters as needed). Invoices can carry a property address; many engineers work for letting agents, so the property matters.",
+      "DUPLICATES: when asked to look for duplicates (or double entries, things entered twice), call find_duplicates (kind invoices unless they mean jobs or customers; pass customer/postcode/dates if they narrowed it). Reply with the counts and the 2-3 most likely groups, showing what matches and what differs between the records (number, date, amount, description, address, paid or not). The app shows buttons to open every group side by side and to download a PDF or spreadsheet — point them there for the full list. Never decide for them which is real: ask which one is the original. Propose mark_duplicates only when they've said which is the original (or asked you to mark them); 'not_duplicate' when they say they're genuine. Marked duplicates stay visible but are left out of their books, tax, VAT and chasing, and can be un-marked any time — nothing is ever deleted.",
       "SEVERAL ACTIONS: you may propose up to 6 changes at once by calling several tools in one reply — the engineer ticks the ones they want and approves them together.",
       "IMPORTING DATA: when the engineer wants to bring their records over from another platform (Commusoft, Gas Engineer Software, Tradify, Joblogic, ServiceM8, BigChange) or from spreadsheets, call open_import_wizard so a button appears, and explain briefly: they export their customers, jobs, invoices, certificates and expenses as CSV or Excel from the old system, then tap the paperclip in this chat (or Settings → Import Data → Start import) and attach the files — several at once is fine. Inside the import, you (Moti) read the files with them: you work out which system and what each file is, match the columns, spot problems and link invoices and jobs to the right customers, and they approve every change. Then they review every row (problems, duplicates, totals) before anything is saved; old invoices are never emailed or chased; imported certificates keep the original engineer's details; and they can undo an import afterwards. Customers' personal details stay on their device — you only see column headings and patterns. You cannot read files inside this chat itself — always point to the import.",
       "For anything that CHANGES data or sends an email, just call the matching tool. The system automatically pauses and asks " + firstName + " to confirm before it commits — so you do NOT need to ask 'shall I?' yourself, and never claim something is done unless a tool result confirms it.",
@@ -474,10 +427,11 @@ Deno.serve(async (req: Request) => {
     const messages: any[] = Array.isArray(body.history) ? body.history.slice(-12) : [];
     messages.push({ role: "user", content: image ? [image, { type: "text", text: String(body.message || "What can you see in this photo? Tell me what I could do with it.").slice(0, 4000) }] : String(body.message).slice(0, 4000) });
 
+    let dupCard: any = null;
     for (let i = 0; i < 6; i++) {
       const aiRes = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
-        headers: { "x-api-key": Deno.env.get("ANTHROPIC_API_KEY")!, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+        headers: aiHeaders(),
         body: JSON.stringify({ model: MODEL, max_tokens: image ? 1600 : 1024, system, tools: ALL_TOOLS, messages }),
       });
       if (!aiRes.ok) { console.error("Claude error:", await aiRes.text()); return json({ error: "AI temporarily unavailable." }, 502); }
@@ -486,7 +440,7 @@ Deno.serve(async (req: Request) => {
       const textPart = content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n").trim();
 
       if (ai.stop_reason !== "tool_use") {
-        return json({ reply: textPart || "I'm not sure how to help with that one." });
+        return json({ reply: textPart || "I'm not sure how to help with that one.", ...(dupCard ? { dup_card: dupCard } : {}) });
       }
       if (content.some((b: any) => b.type === "tool_use" && b.name === "open_import_wizard")) {
         return json({ reply: textPart || "Happy to help you bring your data over. Tap the button below (or the paperclip) and attach the files you exported from your old system — I'll go through them with you, and you'll check every row before anything is saved.", open_import: true });
@@ -505,14 +459,15 @@ Deno.serve(async (req: Request) => {
       if (writeBlocks.length) {
         const proposals = writeBlocks.map((b: any) => ({ tool: b.name, input: b.input, summary: summarise(b.name, b.input) }));
         await logAct(proposals.map((p: any) => ({ kind: "proposed", tool: p.tool, summary: String(p.summary).slice(0, 500) })));
-        return json({ reply: textPart, proposal: proposals[0], proposals });
+        return json({ reply: textPart, proposal: proposals[0], proposals, ...(dupCard ? { dup_card: dupCard } : {}) });
       }
       messages.push({ role: "assistant", content });
       const results: any[] = [];
       for (const b of content) {
         if (b.type === "tool_use") {
-          const r = await runRead(sb, b.name, b.input || {}, token);
-          results.push({ type: "tool_result", tool_use_id: b.id, content: JSON.stringify(r).slice(0, 6000) });
+          const r: any = await runRead(sb, b.name, b.input || {}, token);
+          if (r && r.__dup_card) { dupCard = r.__dup_card; delete r.__dup_card; }
+          results.push({ type: "tool_result", tool_use_id: b.id, content: JSON.stringify(r).slice(0, b.name === "find_duplicates" || b.name === "search_records" ? 14000 : 6000) });
         }
       }
       messages.push({ role: "user", content: results });

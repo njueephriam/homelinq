@@ -5,7 +5,7 @@
    - Receives web-push notifications from Moti and shows them
      even when the app is closed.
    ============================================================ */
-var CACHE = "homelinq-moti-v40";
+var CACHE = "homelinq-moti-v41";
 
 self.addEventListener("install", function () {
   self.skipWaiting();

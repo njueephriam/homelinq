@@ -714,8 +714,9 @@ function loadEngineerData() {
   _sbAll(function(){return sb.from('jobs').select('*').eq('engineer_id', currentUser.id).order('id')}).then(function(res) {
     if(res.error){console.log('Load jobs error:',res.error.message);return}
     if (res.data && res.data.length > 0) {
-      allJobs = {};
+      allJobs = {};dupJobs=[];
       res.data.forEach(function(j) {
+        if(j.dup_status==='duplicate'){dupJobs.push(j);return} // marked duplicates stay out of the job sheet, route, mileage and totals
         var dateKey = j.scheduled_date;
         if (!allJobs[dateKey]) allJobs[dateKey] = [];
         var loadedJob={
@@ -787,16 +788,21 @@ function loadEngineerData() {
           addr: (inv.meta&&inv.meta.addr)||'', custPhone: (inv.meta&&inv.meta.custPhone)||'',
           type: (inv.meta&&inv.meta.type)||undefined, company: (inv.meta&&inv.meta.company)||undefined, compRef: (inv.meta&&inv.meta.compRef)||undefined,
           vatNumber: (inv.meta&&inv.meta.vatNumber)||'',
+          dupStatus: inv.dup_status || null, dupOf: inv.dup_of || null, siteAddr: inv.site_address || '', sitePostcode: inv.site_postcode || '',
+          origNum: (inv.meta&&inv.meta.originalNumber)||'',
           _supaId: inv.id
         };
       });
+      var _allInv=invoices;
+      dupInvoices=_allInv.filter(function(i){return i.dupStatus==='duplicate'});
+      invoices=_allInv.filter(function(i){return i.dupStatus!=='duplicate'});
       // Cross-reference customers with loaded invoices
       syncCustomerInvoices();
       // Derive nextInvNum from highest existing invoice number to prevent collisions
       var maxNum=0;
-      for(var ni=0;ni<invoices.length;ni++){
-        if(invoices[ni].imported||/^IMP-/i.test(String(invoices[ni].id||'')))continue; // old numbers from an import don't set the next number
-        var invNumStr=String(invoices[ni].id||'').replace(/[^0-9]/g,'');
+      for(var ni=0;ni<_allInv.length;ni++){ // every invoice, duplicates included, so a number is never reused
+        if(_allInv[ni].imported||/^IMP-/i.test(String(_allInv[ni].id||'')))continue; // old numbers from an import don't set the next number
+        var invNumStr=String(_allInv[ni].id||'').replace(/[^0-9]/g,'');
         var parsed=parseInt(invNumStr,10);
         if(!isNaN(parsed)&&parsed>maxNum)maxNum=parsed;
       }
@@ -2128,7 +2134,7 @@ function fullDay(d){return ['Sunday','Monday','Tuesday','Wednesday','Thursday','
 
 // ===== MOCK DATA =====
 var customers=[];
-var invoices=[];
+var invoices=[];var dupInvoices=[],dupJobs=[]; // T1: invoices/jobs marked as duplicates are kept apart so no total, list or chase counts them
 // Chase sequence config
 var chaseConfig={
   steps:[
@@ -9222,7 +9228,7 @@ function pgInvoices(){
   var totalPaid=paid.reduce(function(s,i){return s+(i.amt+i.vat)},0);
   var overdue=unpaid.filter(function(i){return calcInvAge(i.date)>30}).length;
   var filtered=S.invFilter==='all'?invoices:S.invFilter==='paid'?paid:unpaid;
-  return '<div class="main-header"><div class="flex-between"><div><h1>Invoices</h1><p>'+invoices.length+' total — '+unpaid.length+' awaiting payment'+(overdue?' · '+overdue+' overdue':'')+'</p></div><div class="flex gap-8"><button class="btn btn-primary" onclick="go(\'createInvoice\')">+ Create Invoice</button></div></div></div>'+
+  return '<div class="main-header"><div class="flex-between"><div><h1>Invoices</h1><p>'+invoices.length+' total — '+unpaid.length+' awaiting payment'+(overdue?' · '+overdue+' overdue':'')+(dupInvoices.length?' · 🔁 '+dupInvoices.length+' marked as duplicate'+(dupInvoices.length>1?'s':'')+' (not counted — ask Moti to show them)':'')+'</p></div><div class="flex gap-8"><button class="btn btn-primary" onclick="go(\'createInvoice\')">+ Create Invoice</button></div></div></div>'+
     '<div class="stats-grid" style="grid-template-columns:repeat(4,1fr)">'+
     '<div class="card stat-card"><div class="stat-label">Outstanding</div><div class="stat-value" style="color:var(--warning)">£'+totalOwed.toFixed(0)+'</div><div class="stat-change">'+unpaid.length+' invoice'+(unpaid.length!==1?'s':'')+'</div></div>'+
     '<div class="card stat-card"><div class="stat-label">Collected</div><div class="stat-value" style="color:var(--success)">£'+totalPaid.toFixed(0)+'</div><div class="stat-change">'+paid.length+' paid</div></div>'+
