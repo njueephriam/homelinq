@@ -11032,16 +11032,19 @@ var IMPORT_SYNONYMS={
   category:['category','expensetype','type','hmrccategory'],
   vendor:['vendor','supplier','merchant','payee','shop']
 };
+var IMPORT_SYNONYMS_BY_TYPE={invoices:{
+  address:['propertyaddress','siteaddress','jobaddress','installationaddress','workaddress','shipaddress','shippingaddress','shiptoaddress','deliveryaddress','shipaddrline1','shipaddr','address','fulladdress','fulladdresscombined','customeraddress','billingaddress','billaddrline1','billaddr'],
+  postcode:['propertypostcode','sitepostcode','jobpostcode','shippostcode','shipaddrpostalcode','shippingpostcode','deliverypostcode','postcode','postalcode','zip','zipcode','billaddrpostalcode','billingpostcode']}};
 function _impNorm(h){return String(h||'').toLowerCase().replace(/[^a-z0-9]/g,'')}
 function _impAutoMap(type,headers){
   var mapping={},used={},fields=IMPORT_TYPES[type].fields,norm={};
   headers.forEach(function(h){norm[h]=_impNorm(h)});
   fields.forEach(function(f){
-    var syn=(IMPORT_SYNONYMS[f]||[f]).map(_impNorm);
+    var syn=((IMPORT_SYNONYMS_BY_TYPE[type]&&IMPORT_SYNONYMS_BY_TYPE[type][f])||IMPORT_SYNONYMS[f]||[f]).map(_impNorm);
     for(var k=0;k<syn.length&&!mapping[f];k++){for(var i=0;i<headers.length;i++){var h=headers[i];if(!used[h]&&norm[h]===syn[k]){mapping[f]=h;used[h]=true;break}}}
   });
   fields.forEach(function(f){
-    if(mapping[f])return;var syn=(IMPORT_SYNONYMS[f]||[f]).map(_impNorm);
+    if(mapping[f])return;var syn=((IMPORT_SYNONYMS_BY_TYPE[type]&&IMPORT_SYNONYMS_BY_TYPE[type][f])||IMPORT_SYNONYMS[f]||[f]).map(_impNorm);
     for(var i=0;i<headers.length&&!mapping[f];i++){var h=headers[i];if(used[h])continue;
       for(var k=0;k<syn.length;k++){if(syn[k].length>3&&norm[h].indexOf(syn[k])!==-1){mapping[f]=h;used[h]=true;break}}}
   });
@@ -11155,7 +11158,7 @@ function _wizFileReady(f,headers,rows){
   if(!headers.length||!rows.length){f.status='error';f.error='No rows found — is the first row the column headings?';render();return}
   f.type=_wizDetectType(headers);
   f.derived=_wizDerive(headers,rows);
-  f.headers=headers;f.rows=rows;f.mapping=_impAutoMap(f.type,headers);f.status='ready';
+  f.headers=headers;f.rows=rows;f.rawRows=rows;f._layoutKey='';f.layoutChosen=false;f.amountChosen=false;f.mapping=_impAutoMap(f.type,headers);f.status='ready';
   try{f.profile=_wizProfile(f)}catch(e){console.log('Profile error:',e)}
   render();
   _wizAnalyse(f);
@@ -11214,7 +11217,7 @@ function wizGoMap(){
   wiz.step='map';render();_wizMaybeOpenChat();
 }
 // ===== M3: review — every row checked, duplicates found, links and totals before anything is saved =====
-var WIZ_REASON={possible_dup:'Possible duplicate — looks like one already in HomeLinq or earlier in this file (flagged ⚠️ for Tidy up)',no_name:'No customer name',no_customer:'No customer',no_date:'No date',bad_date:'Date can\'t be read',no_total:'No total',
+var WIZ_REASON={line_twice:'A line appears twice on this invoice, exactly the same — kept, please check',number_reused:'This invoice number is also used for a different invoice (other customer or date) — kept apart and flagged ⚠️',possible_dup:'Possible duplicate — looks like one already in HomeLinq or earlier in this file (flagged ⚠️ for Tidy up)',no_name:'No customer name',no_customer:'No customer',no_date:'No date',bad_date:'Date can\'t be read',no_total:'No total',
   bad_amount:'Amount can\'t be read',no_prop:'No property address',no_desc:'No description',no_amount:'No amount',
   zero_total:'Total is £0',negative:'Negative amount',vat_gt_total:'VAT is more than the total',future_date:'Date is in the future',
   old_date:'Very old date',expiry_before_issue:'Expiry is before the issue date',bad_email:'Email looks wrong',bad_phone:'Phone looks wrong',
@@ -11250,6 +11253,7 @@ function _wizRow(f,row,ix){
     var comp=_impStr(get('company'));
     o.cname=name;
     if(c.e)o.keys.push('e:'+c.e.toLowerCase());var pk=_impPhoneKey(c.p);if(pk)o.keys.push('p:'+pk);if(name)o.keys.push('np:'+_wizNameKey(name)+'|'+pc.replace(/\s/g,'').toLowerCase());
+    if(name)o.keys.push('n0:'+_wizNameKey(name));   // matches only a customer already in HomeLinq that has no contact details yet
     o.rec={engineer_id:uid,full_name:name,email:c.e,phone:c.p,address:_impStr(get('address')),postcode:pc,is_company:!!comp&&comp.toLowerCase()===name.toLowerCase(),source:'import'};
   }else if(f.type==='jobs'){
     var raw=_impStr(get('date'));var d=raw?_impDate(raw,df):null;if(!raw)r.push('no_date');else if(!d)r.push('bad_date');
@@ -11274,6 +11278,8 @@ function _wizRow(f,row,ix){
     if(di&&di>tomorrow)r.push('future_date');if(di&&di<'1990-01-01')r.push('old_date');
     contact('email',null);
     var orig=_impStr(get('number'));var num='IMP-'+(orig?orig.replace(/^IMP-/i,''):tag+'-'+(ix+1));var st=_impInvStatus(get('status'));
+    if(_wizNeedsPaid(f)&&f.paidMode)st=f.paidMode==='paid'?'paid':f.paidMode==='unpaid'?'unpaid':((di&&f.paidBefore&&di<f.paidBefore)?'paid':'unpaid');
+    if(row.__twice)r.push('line_twice');if(row.__reused){r.push('number_reused');o.flagPossible=true}
     o.cname=ci;o.date=di;o.amount=tt.v;o.paid=st==='paid';
     o.keys.push(orig?'n:'+num.toUpperCase():'k:'+_wizNameKey(ci)+'|'+di+'|'+tt.v);
     var ipcRaw=_impStr(get('postcode')).toUpperCase(),iad=_impStr(get('address'));o.pc=ipcRaw.replace(/\s/g,'');
@@ -11281,7 +11287,8 @@ function _wizRow(f,row,ix){
     o.rec={engineer_id:uid,invoice_number:num,customer_name:ci,customer_email:_impStr(get('email')),
       description:_impStr(get('items'))||'Imported invoice',amount:Math.round((tt.v-vt.v)*100)/100,vat:vt.v,total:tt.v,status:st,
       sent_date:di?di+'T12:00:00Z':null,due_date:due,paid_date:st==='paid'?(di?di+'T12:00:00Z':new Date().toISOString()):null,
-      chase_count:0,meta:{imported:true,originalNumber:orig},created_via:'import',site_address:iad||null,site_postcode:ipcRaw||null};
+      chase_count:0,meta:_wizInvMeta(row,orig),created_via:'import',site_address:iad||null,site_postcode:ipcRaw||null};
+    if(row.__lines&&row.__lines.length&&(f.amountMode||'sum')==='sum')o.rec.items=row.__lines.map(function(l){return {desc:l.desc,qty:1,unit:Math.round((l.amount-(l.vat||0))*100)/100}});
   }else if(f.type==='certificates'){
     var prop=_impStr(get('prop'));if(!prop)r.push('no_prop');
     var dc=[];var issue=_wizDateChk(get('date'),df,dc,'x');var exp=_wizDateChk(get('expiry'),df,dc,'x');if(dc.length)r.push('date_dropped');
@@ -11323,7 +11330,138 @@ function _wizFetchAll(table,cols,cb){
     });
   })();
 }
+// ===== U1: understand the shape of a file before importing (one row per invoice vs one row per invoice line) =====
+// The original rows are never changed (f.rawRows). When a file is "one row per line", f.rows is rebuilt from them as one
+// row per invoice, each remembering its lines (__lines) and the file rows it came from (__src). Rules do the counting;
+// Moti explains. Kinds of duplicate kept visible: a line entered twice (__twice), a number used for two invoices (__reused),
+// and the same job invoiced twice under different numbers (T3 near matches, then Tidy up).
+function _wizNormCell(v){return String(v===null||v===undefined?'':v).trim().toLowerCase().replace(/\s+/g,' ')}
+function _wizLineish(col){return /item|line|unit|qty|quantity|rate|product|service/i.test(String(col||''))}
+// Look at the rows: does the same invoice number repeat, on the same customer and date, with different lines?
+function _wizDetectLayout(f){
+  var rows=f.rawRows||f.rows,m=f.mapping,out={repeated:0,consistent:0,lineLike:0,identical:0,groups:0,rows:rows.length,multi:0};
+  if(f.type!=='invoices'||!m.number){f.layoutInfo=out;return 'rows'}
+  var by={};
+  rows.forEach(function(r){var n=_wizNormCell(r[m.number]);if(!n)return;(by[n]=by[n]||[]).push(r)});
+  Object.keys(by).forEach(function(n){var g=by[n];out.groups++;if(g.length<2)return;out.repeated++;
+    var c=_wizNormCell(m.customer?g[0][m.customer]:''),d=_wizNormCell(m.date?g[0][m.date]:''),same=true,sigs={},ns=0;
+    for(var i=0;i<g.length;i++){if(_wizNormCell(m.customer?g[i][m.customer]:'')!==c||_wizNormCell(m.date?g[i][m.date]:'')!==d)same=false;var sg=JSON.stringify(g[i]);if(!sigs[sg]){sigs[sg]=1;ns++}}
+    if(same){out.consistent++;if(ns>1)out.lineLike++;else out.identical++}});
+  f.layoutInfo=out;
+  // Only repeats whose lines DIFFER are evidence of "one row per line". Rows repeated exactly are duplicate rows, not lines.
+  return out.lineLike>0&&out.lineLike>=out.identical?'lines':'rows';
+}
+// How are amounts given on a "lines" file: each row's own amount (add them up) or the invoice total repeated on every row?
+function _wizDetectAmountMode(f){
+  var m=f.mapping;if(!m.total)return 'sum';
+  if(_wizLineish(m.total))return 'sum';
+  var rows=f.rawRows||f.rows,by={},rep=0,tot=0;
+  rows.forEach(function(r){var n=_wizNormCell(m.number?r[m.number]:'');if(n)(by[n]=by[n]||[]).push(_wizNormCell(r[m.total]))});
+  Object.keys(by).forEach(function(n){var g=by[n];if(g.length<2)return;tot++;var same=true;for(var i=1;i<g.length;i++)if(g[i]!==g[0])same=false;if(same)rep++});
+  return tot&&rep===tot?'repeat':'sum';
+}
+function _wizGroupRows(f){
+  var raw=f.rawRows,m=f.mapping,mode=f.amountMode||'sum',out=[],by={},order=[];
+  raw.forEach(function(r,ri){
+    var n=_wizNormCell(m.number?r[m.number]:'');
+    if(!n){out.push({single:true,row:r,ri:ri});return}
+    if(!by[n]){by[n]=[];order.push({n:n,pos:out.length});out.push(null)}
+    by[n].push({row:r,ri:ri});
+  });
+  var res=[];
+  // rebuild in file order: each numbered group sits where its first row was
+  var slot={};order.forEach(function(o){slot[o.pos]=o.n});
+  out.forEach(function(it,pos){
+    if(it&&it.single){var c0={};for(var k0 in it.row)c0[k0]=it.row[k0];c0.__src=[it.ri+2];res.push(c0);return}
+    var n=slot[pos];if(n===undefined)return;var g=by[n];
+    // split by customer + date: the same number on a different customer or date is a different invoice (number reused)
+    var parts=[],pk={};
+    g.forEach(function(x){var key=_wizNormCell(m.customer?x.row[m.customer]:'')+'|'+_wizNormCell(m.date?x.row[m.date]:'');if(!pk[key]){pk[key]=[];parts.push(pk[key])}pk[key].push(x)});
+    parts.forEach(function(p,pi){
+      var first=p[0].row,r={};for(var k in first)r[k]=first[k];
+      var lines=[],seen={},twice=0,sum=0,vsum=0;
+      p.forEach(function(x){
+        var sig=JSON.stringify(x.row);if(seen[sig]){twice++}seen[sig]=1;
+        var amt=m.total?_wizMoney(x.row[m.total]).v:0,vat=m.vat?_wizMoney(x.row[m.vat]).v:0;
+        lines.push({desc:_impStr(m.items?x.row[m.items]:'')||'Item',amount:amt,vat:vat,row:x.ri+2});
+        sum+=amt;vsum+=vat;
+      });
+      var total=mode==='repeat'&&m.total?_wizMoney(first[m.total]).v:Math.round(sum*100)/100;
+      var vat=m.vat?(mode==='repeat'?_wizMoney(first[m.vat]).v:Math.round(vsum*100)/100):0;
+      if(m.total)r[m.total]=String(total);if(m.vat)r[m.vat]=String(vat);
+      if(m.items)r[m.items]=lines.map(function(l){return l.desc}).join(' · ');
+      r.__lines=lines;r.__src=p.map(function(x){return x.ri+2});if(twice)r.__twice=twice;
+      if(parts.length>1&&pi>0){r.__origNum=_impStr(first[m.number]);r[m.number]=r.__origNum+'-'+(pi+1);r.__reused=true}
+      else if(parts.length>1){r.__reusedFirst=true}
+      res.push(r);
+    });
+  });
+  return res;
+}
+// Called at the start of every check: make f.rows match the chosen layout (re-grouping only when something changed)
+function _wizApplyLayout(f){
+  if(!f.rawRows)f.rawRows=f.rows;
+  if(f.type!=='invoices'){if(f.rows!==f.rawRows&&f._layoutKey){f.rows=f.rawRows;f._layoutKey=''}return}
+  if(!f.layoutChosen){f.layout=_wizDetectLayout(f);f.layoutSuggested=f.layout}else _wizDetectLayout(f);
+  if(!f.amountChosen)f.amountMode=_wizDetectAmountMode(f);
+  var key=f.layout+'|'+f.amountMode+'|'+JSON.stringify(f.mapping);
+  if(key===f._layoutKey)return;
+  f._layoutKey=key;f.rowSel=null;
+  f.rows=f.layout==='lines'?_wizGroupRows(f):f.rawRows;
+}
+function wizSetLayout(fid,layout){var f=_wizFile(fid);if(!f)return;f.layout=layout;f.layoutChosen=true;_wizValidateAll();render()}
+function wizSetAmountMode(fid,mode){var f=_wizFile(fid);if(!f)return;f.amountMode=mode;f.amountChosen=true;_wizValidateAll();render()}
+function wizSetPaid(fid,mode){var f=_wizFile(fid);if(!f)return;f.paidMode=mode;if(mode==='before'&&!f.paidBefore)f.paidBefore=localDateKey(new Date(Date.now()-90*86400000));_wizValidateAll();render()}
+function wizSetPaidBefore(fid,el){var f=_wizFile(fid);if(!f||!el.value)return;f.paidBefore=el.value;_wizValidateAll();render()}
+function _wizNeedsPaid(f){return f.type==='invoices'&&!f.mapping.status}
+// UK tax year of a date, e.g. 2025-05-01 → "2025/26"
+function _wizTaxYear(d){if(!d)return 'No date';var y=Number(String(d).substring(0,4)),md=String(d).substring(5,10);if(md<'04-06')y--;return y+'/'+String(y+1).substring(2)}
+function _wizShapeCards(f){
+  if(f.type!=='invoices')return '';
+  var h='',info=f.layoutInfo||{},rawN=(f.rawRows||f.rows).length;
+  if(f.mapping.number&&(info.repeated||f.layout==='lines')){
+    var b=function(v,l){return '<button class="btn '+(f.layout===v?'btn-primary':'btn-secondary')+' btn-sm" onclick="wizSetLayout('+f.id+',\''+v+'\')">'+l+'</button>'};
+    h+='<div style="margin-top:10px;padding:10px 12px;border:1px solid var(--border);border-radius:8px"><div class="fw-700 text-sm">🧩 How this file is laid out</div>'+
+      '<div class="text-sm text-muted" style="margin:2px 0 6px">'+info.repeated.toLocaleString()+' invoice number'+(info.repeated===1?'':'s')+' appear on more than one row'+(info.lineLike?' — '+info.lineLike.toLocaleString()+' of them with the same customer and date but different lines, which usually means one row per line on the invoice':'')+(info.identical?'; '+info.identical.toLocaleString()+' are exactly the same row repeated':'')+'.'+
+      (f.layoutSuggested==='lines'?' Moti thinks this is <strong>one row per invoice line</strong>.':'')+'</div>'+
+      '<div class="flex gap-8" style="flex-wrap:wrap">'+b('lines','One row per invoice line')+b('rows','One row per invoice')+'</div>';
+    if(f.layout==='lines'){
+      var grouped=f.rows.length,multi=f.rows.filter(function(r){return r.__lines&&r.__lines.length>1}).length,reused=f.rows.filter(function(r){return r.__reused}).length,tw=f.rows.filter(function(r){return r.__twice}).length;
+      h+='<div class="text-sm" style="margin-top:6px">'+rawN.toLocaleString()+' rows → <strong>'+grouped.toLocaleString()+' invoices</strong>'+(multi?' ('+multi.toLocaleString()+' with more than one line)':'')+'. Every line is kept on its invoice, and each invoice remembers its rows in your file.</div>'+
+        (reused?'<div class="text-sm" style="margin-top:4px;color:#92400E">⚠️ '+reused+' invoice number'+(reused>1?'s are':' is')+' used for two different invoices (different customer or date). They\'re kept apart and flagged.</div>':'')+
+        (tw?'<div class="text-sm" style="margin-top:4px;color:#92400E">⚠️ '+tw+' invoice'+(tw>1?'s have':' has')+' a line that appears twice, exactly the same. Kept, and flagged so you can check.</div>':'');
+      if(f.mapping.total){var am=function(v,l){return '<button class="btn '+(f.amountMode===v?'btn-primary':'btn-secondary')+' btn-sm" onclick="wizSetAmountMode('+f.id+',\''+v+'\')">'+l+'</button>'};
+        h+='<div class="text-sm fw-700" style="margin-top:8px">The "'+esc(f.mapping.total)+'" column is…</div><div class="flex gap-8" style="flex-wrap:wrap;margin-top:4px">'+am('sum','each line\'s amount — add them up')+am('repeat','the invoice total, repeated on each line')+'</div>'}
+    }
+    h+='</div>';
+  }
+  if(_wizNeedsPaid(f)){
+    var pm=f.paidMode||'',pb=function(v,l){return '<button class="btn '+(pm===v?'btn-primary':'btn-secondary')+' btn-sm" onclick="wizSetPaid('+f.id+',\''+v+'\')">'+l+'</button>'};
+    h+='<div style="margin-top:10px;padding:10px 12px;border:1px solid '+(pm?'var(--border)':'var(--warning)')+';border-radius:8px;'+(pm?'':'background:var(--warning-light)')+'"><div class="fw-700 text-sm">💷 Were these invoices paid?</div>'+
+      '<div class="text-sm text-muted" style="margin:2px 0 6px">Your file doesn\'t say which invoices were paid. Choose once for the whole file — you can change any invoice afterwards. Imported invoices are never chased.</div>'+
+      '<div class="flex gap-8" style="flex-wrap:wrap;align-items:center">'+pb('paid','All paid')+pb('unpaid','All unpaid')+pb('before','Paid if dated before…')+
+      (pm==='before'?'<input type="date" class="input" style="width:auto;display:inline-block" value="'+escAttr(f.paidBefore||'')+'" onchange="wizSetPaidBefore('+f.id+',this)">':'')+'</div></div>';
+  }
+  return h;
+}
+// U4: what the file says against what HomeLinq will record, by UK tax year
+function _wizMoneyCard(f){
+  if(f.type!=='invoices'||!f.rvStat||!f.rvStat.years)return '';
+  var ys=f.rvStat.years,keys=Object.keys(ys).sort(),gbp=function(n){return '£'+Number(n||0).toLocaleString('en-GB',{minimumFractionDigits:2,maximumFractionDigits:2})};
+  if(!keys.length)return '';
+  var tf=0,tr=0;keys.forEach(function(k){tf+=ys[k].file;tr+=ys[k].rec});
+  var h='<div style="margin-top:10px;padding:10px 12px;border:1px solid var(--border);border-radius:8px"><div class="fw-700 text-sm">🧮 Money check — what your file says vs what HomeLinq will record</div>'+
+    '<div class="table-wrap" style="margin-top:6px"><table style="width:100%;font-size:12px"><thead><tr><th>Tax year</th><th style="text-align:right">In your file</th><th style="text-align:right">HomeLinq will record</th><th>Difference</th></tr></thead><tbody>';
+  keys.forEach(function(k){var y=ys[k],d=Math.round((y.file-y.rec)*100)/100,why=[];
+    if(y.dup)why.push(gbp(y.dup)+' duplicates skipped');if(y.out)why.push(gbp(y.out)+' left out by you');if(y.bad)why.push(gbp(y.bad)+' can\'t be imported');if(y.fill)why.push(gbp(y.fill)+' already in HomeLinq');
+    h+='<tr><td>'+k+'</td><td style="text-align:right">'+gbp(y.file)+'</td><td style="text-align:right;font-weight:700">'+gbp(y.rec)+'</td><td>'+(Math.abs(d)<0.005?'<span style="color:var(--success)">✓ matches</span>':'<span style="color:#92400E">'+gbp(d)+' less — '+esc(why.join(', ')||'see rows below')+'</span>')+'</td></tr>'});
+  h+='<tr><td class="fw-700">Total</td><td style="text-align:right" class="fw-700">'+gbp(tf)+'</td><td style="text-align:right" class="fw-800">'+gbp(tr)+'</td><td></td></tr></tbody></table></div>'+
+    '<div class="text-sm text-muted" style="margin-top:4px">Check one of these against your old system before importing — if a year doesn\'t match, ask Moti or look at the rows below.</div></div>';
+  return h;
+}
+
 // T3: near matches — same customer + amount + day (or same customer, date and address for jobs). A different property means it's not a match.
+function _wizInvMeta(row,orig){var m={imported:true,originalNumber:row.__origNum||orig};if(row.__src)m.sourceRows=row.__src;if(row.__lines)m.lines=row.__lines.length;if(row.__twice)m.lineTwice=row.__twice;if(row.__reused)m.numberReused=true;return m}
 function _wizDescKey(t){return String(t||'').toLowerCase().replace(/[^a-z0-9]/g,'')}
 function _wizHouseKey(a){var m=/(\d+[a-z]?)/i.exec(String(a||''));return m?m[1].toLowerCase():''}
 function _wizNearAdd(map,key,pc){(map[key]=map[key]||[]).push(pc||'')}
@@ -11332,7 +11470,8 @@ function _wizLoadExisting(cb){
   var ex={keys:{customers:{},jobs:{},invoices:{},certificates:{},expenses:{}},cust:{},names:{},near:{invoices:{},jobs:{}},inv:{},invById:{}};
   var jobs=[['engineer_customers','id,full_name,email,phone,address,postcode',function(rows){rows.forEach(function(c){
       ex.cust[c.id]=c;var e=_impStr(c.email).toLowerCase();if(e)ex.keys.customers['e:'+e]=c.id;var pk=_impPhoneKey(c.phone);if(pk)ex.keys.customers['p:'+pk]=c.id;
-      var nk=_wizNameKey(c.full_name);if(nk){ex.keys.customers['np:'+nk+'|'+_impStr(c.postcode).replace(/\s/g,'').toLowerCase()]=c.id;ex.names[nk]=c.full_name}})}],
+      var nk=_wizNameKey(c.full_name);if(nk){ex.keys.customers['np:'+nk+'|'+_impStr(c.postcode).replace(/\s/g,'').toLowerCase()]=c.id;ex.names[nk]=c.full_name;
+        if(!_impStr(c.email)&&!_impStr(c.phone)&&!_impStr(c.postcode))ex.keys.customers['n0:'+nk]=c.id}})}],
     ['jobs','id,job_number,scheduled_date,customer_name,description,address,postcode,house_number',function(rows){rows.forEach(function(j){if(j.job_number)ex.keys.jobs['n:'+String(j.job_number).toUpperCase()]=1;
       if(j.scheduled_date&&(j.postcode||j.address))_wizNearAdd(ex.near.jobs,'j:'+j.scheduled_date+'|'+_wizNameKey(j.customer_name)+'|'+_impStr(j.postcode).toUpperCase().replace(/\s/g,'')+'|'+(_impStr(j.house_number).toLowerCase()||_wizHouseKey(j.address)),'');
       ex.keys.jobs['k:'+j.scheduled_date+'|'+_wizNameKey(j.customer_name)+'|'+_impStr(j.description).toLowerCase()]=1})}],
@@ -11358,6 +11497,7 @@ function _wizValidateAll(){
   Object.keys(ex.names).forEach(function(k){known[k]=ex.names[k]});
   var files=wiz.files.filter(function(f){return f.status==='ready'&&!f.skipped});
   files.sort(function(a,b){return WIZ_ORDER.indexOf(a.type)-WIZ_ORDER.indexOf(b.type)});
+  files.forEach(_wizApplyLayout);
   files.forEach(function(f){
     var exk=ex.keys[f.type],sk=seen[f.type],rv=[],nearEx=(ex.near||{})[f.type],nearSeen=seenNear[f.type];
     for(var ix=0;ix<f.rows.length;ix++){
@@ -11366,9 +11506,10 @@ function _wizValidateAll(){
       else{
         for(var k=0;k<o.keys.length;k++){var key=o.keys[k];
           if(exk[key]!==undefined){v.s='dup';v.dupOf='existing';if(f.type==='customers')v.dupId=exk[key];else if(f.type==='invoices'&&ex.inv&&ex.inv[key])v.dupId=ex.inv[key];break}
-          if(sk[key]){v.s='dup';v.dupOf='file';break}}
+          if(key.indexOf('n0:')!==0&&sk[key]){v.s='dup';v.dupOf='file';break}}
         if(v.s==='dup')v.r=o.r.concat([v.dupOf==='existing'?'dup_existing':'dup_file']);
-        else{v.s=o.r.length?'warn':'ok';o.keys.forEach(function(key){sk[key]=1});
+        else{v.s=o.r.length?'warn':'ok';o.keys.forEach(function(key){if(key.indexOf('n0:')!==0)sk[key]=1});
+          if(o.flagPossible){v.near=true;v.s='warn'}
           if(o.near&&nearSeen){for(var nk2=0;nk2<o.near.length;nk2++){if(_wizNearHit(nearEx,o.near[nk2],o.pc)||_wizNearHit(nearSeen,o.near[nk2],o.pc)){v.near=true;break}}
             if(v.near){v.r=v.r.concat(['possible_dup']);v.s='warn'}
             o.near.forEach(function(key){_wizNearAdd(nearSeen,key,o.pc)})}}
@@ -11392,12 +11533,14 @@ function wizSetNear(fid,mode){var f=_wizFile(fid);if(!f)return;f.nearMode=mode;i
   _wizChatInit();wiz.chat.messages.push({role:'event',text:'"'+f.name+'": possible duplicates set to '+(mode==='skip'?'leave them out':'import and flag for Tidy up')});render()}
 function _wizInvFillPatch(cur,rec){var p={};if(rec.site_address&&!_impStr(cur.site_address))p.site_address=rec.site_address;if(rec.site_postcode&&!_impStr(cur.site_postcode))p.site_postcode=rec.site_postcode;return p}
 function _wizRecount(f,known){
-  var c={ok:0,warn:0,bad:0,dup:0,excluded:0,included:0,fill:0,near:0,nearIn:0},reasons={},tot={sum:0,paid:0,unpaid:0,from:null,to:null};
+  var c={ok:0,warn:0,bad:0,dup:0,excluded:0,included:0,fill:0,near:0,nearIn:0},reasons={},tot={sum:0,paid:0,unpaid:0,from:null,to:null},years={};
   var unmatched={},matched=0,linkable=f.type==='jobs'||f.type==='invoices'||f.type==='certificates';
   if(known)f._known=known;known=f._known||{};
   for(var ix=0;ix<f.rv.length;ix++){
     var v=f.rv[ix];c[v.s]++;v.r.forEach(function(x){reasons[x]=(reasons[x]||0)+1});
     var inc=_wizIncluded(f,ix);if(v.near){c.near++;if(inc)c.nearIn++}
+    if(f.type==='invoices'){var yk=_wizTaxYear(v.dt),Y=years[yk]=years[yk]||{file:0,rec:0,dup:0,out:0,bad:0,fill:0},a=Number(v.amt)||0;Y.file+=a;
+      if(v.s==='bad')Y.bad+=a;else if(_wizIsFill(f,ix)||(!inc&&v.s==='dup'&&v.dupOf==='existing'))Y.fill+=a;else if(!inc){if(v.s==='dup')Y.dup+=a;else Y.out+=a}else Y.rec+=a}
     if(!inc){if(v.s!=='bad'&&(v.s!=='dup'||(f.rowSel&&f.rowSel[ix]===false)))c.excluded++;continue}
     if(_wizIsFill(f,ix)){c.fill++;continue}
     c.included++;
@@ -11406,7 +11549,8 @@ function _wizRecount(f,known){
     if(linkable&&v.cname){var nk=_wizNameKey(v.cname);if(known[nk])matched++;else{if(!unmatched[nk])unmatched[nk]={name:v.cname,n:0};unmatched[nk].n++}}
   }
   ['sum','paid','unpaid'].forEach(function(k){tot[k]=Math.round(tot[k]*100)/100});
-  f.rvStat={c:c,reasons:reasons,tot:tot,matched:matched,unmatched:unmatched,near:linkable?_wizNear(unmatched,known):[]};
+  Object.keys(years).forEach(function(k){['file','rec','dup','out','bad','fill'].forEach(function(x){years[k][x]=Math.round(years[k][x]*100)/100})});
+  f.rvStat={c:c,reasons:reasons,tot:tot,years:years,matched:matched,unmatched:unmatched,near:linkable?_wizNear(unmatched,known):[]};
 }
 // "J Smith" vs "John Smith": same surname, compatible first name
 function _wizNear(unmatched,known){
@@ -11425,7 +11569,11 @@ function _wizReviewSummary(){
     var s=f.rvStat,c=s.c;
     var top=Object.keys(s.reasons).sort(function(a,b){return s.reasons[b]-s.reasons[a]}).slice(0,6).map(function(k){return (WIZ_REASON[k]||k)+' '+s.reasons[k]}).join(', ');
     return '"'+f.name+'": '+c.included+' to import, '+c.warn+' with warnings, '+c.bad+' can\'t import, '+c.dup+' duplicates'+(top?' ('+top+')':'')+
-      (Object.keys(s.unmatched).length?', '+Object.keys(s.unmatched).length+' customer names not in the customers list':'')+(s.near.length?', '+s.near.length+' look like near-matches':'');
+      (Object.keys(s.unmatched).length?', '+Object.keys(s.unmatched).length+' customer names not in the customers list':'')+(s.near.length?', '+s.near.length+' look like near-matches':'')+
+      (f.type==='invoices'&&f.layout==='lines'?'; layout: one row per invoice line — '+(f.rawRows||f.rows).length+' rows grouped into '+f.rows.length+' invoices ('+f.rows.filter(function(r){return r.__lines&&r.__lines.length>1}).length+' with several lines; '+f.rows.filter(function(r){return r.__reused}).length+' numbers used twice; '+f.rows.filter(function(r){return r.__twice}).length+' with a line repeated); amounts '+(f.amountMode==='repeat'?'are the invoice total on each row':'are added up per line'):'')+
+      (c.near?'; '+c.near+' possible duplicates (same customer, amount and day)':'')+
+      (_wizNeedsPaid(f)?'; the file has no paid/unpaid column — engineer chose: '+(f.paidMode||'not yet'):'')+
+      (s.years&&Object.keys(s.years).length?'; money by tax year (file → HomeLinq): '+Object.keys(s.years).sort().map(function(k){var y=s.years[k];return k+' £'+y.file.toFixed(2)+' → £'+y.rec.toFixed(2)}).join(', '):'');
   }).join(' · ');
 }
 function _wizGBP(n){return '£'+(Number(n)||0).toLocaleString('en-GB',{minimumFractionDigits:2,maximumFractionDigits:2})}
@@ -11518,7 +11666,7 @@ function _wizRvTable(f){
     var v=f.rv[ix],row=f.rows[ix],inc=_wizIncluded(f,ix),fill=_wizIsFill(f,ix);
     var icon=v.s==='bad'?'❌':v.s==='dup'?'🔁':v.s==='warn'?'⚠️':'✅';
     var bg=v.s==='bad'?'var(--danger-light)':v.s==='dup'?'var(--blue-light)':v.s==='warn'?'var(--warning-light)':'transparent';
-    h+='<tr style="background:'+bg+(inc?'':';opacity:.65')+'"><td><input type="checkbox" '+(inc?'checked':'')+(v.s==='bad'?' disabled title="Fix this row to include it"':'')+' onclick="wizToggleRow('+f.id+','+ix+')"></td><td>'+(ix+2)+'</td>'+
+    h+='<tr style="background:'+bg+(inc?'':';opacity:.65')+'"><td><input type="checkbox" '+(inc?'checked':'')+(v.s==='bad'?' disabled title="Fix this row to include it"':'')+' onclick="wizToggleRow('+f.id+','+ix+')"></td><td>'+(row&&row.__src&&row.__src.length>1?row.__src[0]+'–'+row.__src[row.__src.length-1]+' <span class="text-muted">('+row.__src.length+' lines)</span>':(row&&row.__src?row.__src[0]:(ix+2)))+'</td>'+
       cols.map(function(c){var col=f.mapping[c[0]];var val=col?_impStr(row[col]):'';return '<td style="max-width:160px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="'+escAttr(val)+'">'+(val?esc(val.substring(0,40)):'<span class="text-muted">—</span>')+'</td>'}).join('')+
       '<td>'+icon+' '+esc(v.r.map(function(x){return WIZ_REASON[x]||x}).join(' · '))+(fill?' <span style="color:var(--primary-dark)">→ will fill in missing details</span>':'')+'</td>'+
       '<td><button class="btn btn-secondary btn-sm" title="Edit this row" onclick="wizEditRow('+f.id+','+ix+')">✎</button></td></tr>';
@@ -11548,10 +11696,12 @@ function _wizRvCard(f){
     f.type==='expenses'?c.included.toLocaleString()+' expenses · '+_wizGBP(t.sum)+range:
     f.type==='certificates'?c.included.toLocaleString()+' certificates'+(t.from?' · issued '+_wizUK(t.from)+' → '+_wizUK(t.to):''):
     c.included.toLocaleString()+' new customers'+(c.fill?' · '+c.fill.toLocaleString()+' existing customers will get missing details filled in':'');
+  h+=_wizShapeCards(f);
   if(f.type==='invoices'&&c.fill)line+=' · '+c.fill.toLocaleString()+' invoices already in HomeLinq get their property address';
   if((f.type==='invoices'||f.type==='jobs')&&c.nearIn)line+=' · '+c.nearIn.toLocaleString()+' flagged ⚠️ possible duplicates';
   h+='<div style="margin-top:10px;padding:10px 12px;background:var(--bg);border-radius:8px"><div class="fw-700 text-sm">📊 Will import: '+line+'</div>'+
     (f.type!=='customers'?'<div class="text-sm text-muted" style="margin-top:2px">Does this match your old system? If not, ask Moti above or go back and check the columns.</div>':'')+'</div>';
+  h+=_wizMoneyCard(f);
   if(c.dup){
     var mode=f.dupMode||'skip';
     var opts=[['skip','Skip them']];if(f.type==='customers')opts.push(['fill','Fill in missing details']);if(f.type==='invoices')opts.push(['fill','Skip, but add missing property addresses']);opts.push(['import','Import anyway']);
@@ -11612,6 +11762,7 @@ function wizStartImport(){
   if(wiz.step!=='review'||!wiz.existing){wizGoReview();return}
   if(wiz.chat&&wiz.chat.busy){toast('warning','Moti is replying — one moment');return}
   var ready=_wizReadyFiles().filter(function(f){return f.rv});
+  for(var pq=0;pq<ready.length;pq++){if(_wizNeedsPaid(ready[pq])&&!ready[pq].paidMode){toast('error',ready[pq].name+': say whether these invoices were paid (💷 above)');return}}
   var total=0;ready.forEach(function(f){total+=f.rvStat.c.included+f.rvStat.c.fill});
   if(!total){toast('warning','Nothing to import — every row is left out');return}
   wiz.step='importing';wiz.results=[];wiz.fillsDone=[];wiz.progress={file:'',done:0,total:0};wiz.edit=null;wiz.paused=false;
@@ -11624,7 +11775,7 @@ function wizStartImport(){
     function nextFile(){
       if(idx>=ready.length){_wizFinish();return}
       var f=ready[idx++];var records=[],fills=[];
-      var r={name:f.name,type:f.type,rows:f.rows.length,imported:0,updated:0,skipped:0,invalid:0,excluded:0,failed:0,flagged:0,error:'',failedRows:[]};f._result=r;wiz.results.push(r);
+      var r={name:f.name,type:f.type,rows:(f.rawRows||f.rows).length,invoices:f.type==='invoices'?f.rows.length:undefined,imported:0,updated:0,skipped:0,invalid:0,excluded:0,failed:0,flagged:0,error:'',failedRows:[]};f._result=r;wiz.results.push(r);
       for(var ix=0;ix<f.rv.length;ix++){
         var v=f.rv[ix];
         if(v.s==='bad'){r.invalid++;continue}
