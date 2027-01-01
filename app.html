@@ -11209,6 +11209,11 @@ function wizRemoveFile(id){wiz.files=wiz.files.filter(function(f){return f.id!==
 function wizSetType(id,type){var f=wiz.files.find(function(x){return x.id===id});if(!f)return;f.type=type;f.typeLocked=true;f.mapping=_impAutoMap(type,f.headers);render()}
 function wizSetMap(id,field,col){var f=wiz.files.find(function(x){return x.id===id});if(f)f.mapping[field]=col}
 function _wizMissing(f){var t=IMPORT_TYPES[f.type];return t.required.filter(function(r){return !f.mapping[r]})}
+// Share of rows where a column is empty (0-1), over the original rows — used to warn when the chosen column is blank
+function _wizEmptyShare(f,col){if(!col)return 0;var rs=f.rawRows||f.rows||[],n=Math.min(rs.length,3000),e=0;if(!n)return 0;for(var i=0;i<n;i++){var v=rs[i][col];if(v===undefined||v===null||String(v).trim()==='')e++}return e/n}
+// A file where every row would be rejected — the import is stopped until it's fixed or skipped
+function _wizBlocked(f){return !!(f.rvStat&&f.rows&&f.rows.length&&f.rvStat.c.bad>=f.rows.length)}
+function _wizBlockedFiles(){return _wizReadyFiles().filter(function(f){return _wizBlocked(f)})}
 function _wizSample(f,col){if(!col)return '';for(var i=0;i<f.rows.length&&i<50;i++){var v=f.rows[i][col];if(v!==undefined&&v!==null&&String(v).trim()!=='')return String(v).substring(0,40)}return ''}
 function wizGoMap(){
   if(!wiz.files.length){toast('warning','Add at least one file');return}
@@ -11825,6 +11830,12 @@ function _wizReport(){
   var R=wiz.rep||{},sec=function(k,t,body,open){var o=R[k]===undefined?open:R[k];return '<div style="border-top:1px solid var(--border);padding:10px 0"><div class="flex-between" style="cursor:pointer" onclick="wizReportToggle(\''+k+'\')"><div class="fw-800 text-sm">'+t+'</div><span class="text-muted">'+(o?'▾':'▸')+'</span></div>'+(o?'<div class="mt-8">'+body+'</div>':'')+'</div>'};
   var h='<div class="card mb-16" style="border-color:rgba(13,148,136,.35)"><div class="flex-between" style="gap:8px;flex-wrap:wrap"><div class="fw-800">📋 Before you import — what Moti found</div><button class="btn btn-secondary btn-sm" onclick="wizReportPdf()">⬇️ Report (PDF)</button></div>'+
     '<div class="text-sm text-muted mb-8">Nothing is saved yet. Read this, ask Moti about anything that doesn\'t look right, then tick the box at the bottom.</div>';
+  var blk=files.filter(_wizBlocked);
+  if(blk.length)h+=blk.map(function(f){var rs=f.rvStat.reasons||{},top=Object.keys(rs).filter(function(k){return WIZ_BAD[k]}).sort(function(a,b){return rs[b]-rs[a]}).slice(0,3);
+    var hint=top.map(function(k){var fd={no_customer:'customer',no_name:'name',no_total:'total',bad_amount:'total',no_date:'date',bad_date:'date',no_prop:'prop',no_desc:'description',no_amount:'amount'}[k];var col=fd&&f.mapping[fd];
+      return '<div class="text-sm">• '+esc(WIZ_REASON[k]||k)+' — <strong>'+rs[k].toLocaleString()+'</strong>'+(fd?(col?' (the column chosen is "'+esc(col)+'"'+(_wizEmptyShare(f,col)>=0.9?', which is empty in most rows':'')+')':' (no column chosen)'):'')+'</div>'}).join('');
+    return '<div style="margin:8px 0;padding:12px;border-radius:10px;background:var(--danger-light);border:1px solid var(--danger)"><div class="fw-800" style="color:var(--danger)">❌ None of the '+f.rows.length.toLocaleString()+' '+(f.type==='invoices'?'invoices':'rows')+' in '+esc(f.name)+' can be imported</div>'+hint+
+      '<div class="text-sm mt-8">This usually means a column was matched wrongly. Go back to the columns and pick the right one, or skip this file.</div><div class="flex gap-8 mt-8" style="flex-wrap:wrap"><button class="btn btn-primary btn-sm" onclick="wiz.step=\'map\';render()">← Back to columns</button><button class="btn btn-secondary btn-sm" onclick="wizSkipFile('+f.id+',true);wizGoReview()">⏭️ Skip this file</button></div></div>'}).join('');
   // 1. what the files are
   var what=files.map(function(f){var s=f.rvStat,c=s.c,t=s.tot,sw=(f.ai&&f.ai.software&&f.ai.software!=='unknown')?f.ai.software:'';
     var line='<strong>'+esc(f.name)+'</strong> — '+IMPORT_TYPES[f.type].label.toLowerCase()+(sw?' from '+esc(sw):'')+': ';
@@ -11865,7 +11876,8 @@ function _wizReport(){
   h+=sec('odd','5 · Anything odd',oddH,ok2.length>0&&ok2.length<=6);
   var needPaid=files.filter(function(f){return _wizNeedsPaid(f)&&!f.paidMode});
   h+='<div style="border-top:1px solid var(--border);padding-top:10px">'+(needPaid.length?'<div class="text-sm" style="color:var(--danger);margin-bottom:6px">Answer "💷 Were these invoices paid?" for '+needPaid.map(function(f){return esc(f.name)}).join(', ')+' (below) first.</div>':'')+
-    '<label class="text-sm fw-700" style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" '+(wiz.reportOk?'checked':'')+' onchange="wizReportOk(this)"> I\'ve read this report and it matches my old system</label></div></div>';
+    (blk.length?'<div class="text-sm" style="color:var(--danger);margin-bottom:6px">Fix or skip '+blk.map(function(f){return esc(f.name)}).join(', ')+' (see the red box at the top) before you can import.</div>':'')+
+    '<label class="text-sm fw-700" style="display:flex;gap:8px;align-items:center;cursor:'+(blk.length?'not-allowed':'pointer')+'"><input type="checkbox" '+(wiz.reportOk&&!blk.length?'checked':'')+(blk.length?' disabled':'')+' onchange="wizReportOk(this)"> I\'ve read this report and it matches my old system</label></div></div>';
   return h;
 }
 function wizReportPdf(){
@@ -11928,6 +11940,7 @@ function wizStartImport(){
   if(wiz.step!=='review'||!wiz.existing){wizGoReview();return}
   if(wiz.chat&&wiz.chat.busy){toast('warning','Moti is replying — one moment');return}
   var ready=_wizReadyFiles().filter(function(f){return f.rv});
+  var blkF=_wizBlockedFiles();if(blkF.length){toast('error','None of the rows in '+blkF[0].name+' can be imported — go back to the columns or skip that file');return}
   for(var pq=0;pq<ready.length;pq++){if(_wizNeedsPaid(ready[pq])&&!ready[pq].paidMode){toast('error',ready[pq].name+': say whether these invoices were paid (💷 above)');return}}
   if(!wiz.reportOk){toast('error','Read the 📋 Before you import report and tick the box first');return}
   var total=0;ready.forEach(function(f){total+=f.rvStat.c.included+f.rvStat.c.fill});
@@ -11942,7 +11955,8 @@ function wizStartImport(){
     function nextFile(){
       if(idx>=ready.length){_wizFinish();return}
       var f=ready[idx++];var records=[],fills=[];
-      var r={name:f.name,type:f.type,rows:(f.rawRows||f.rows).length,invoices:f.type==='invoices'?f.rows.length:undefined,saved:{},expect:(function(){if(f.type!=='invoices'||!f.rvStat||!f.rvStat.years)return null;var o={};Object.keys(f.rvStat.years).forEach(function(k){o[k]=f.rvStat.years[k].rec});return o})(),imported:0,updated:0,skipped:0,invalid:0,excluded:0,failed:0,flagged:0,error:'',failedRows:[]};f._result=r;wiz.results.push(r);
+      var r={name:f.name,type:f.type,rows:(f.rawRows||f.rows).length,invoices:f.type==='invoices'?f.rows.length:undefined,saved:{},expect:(function(){if(f.type!=='invoices'||!f.rvStat||!f.rvStat.years)return null;var o={};Object.keys(f.rvStat.years).forEach(function(k){o[k]=f.rvStat.years[k].rec});return o})(),imported:0,updated:0,skipped:0,invalid:0,excluded:0,failed:0,flagged:0,error:'',failedRows:[],
+        headers:(f.headers||[]).slice(0,80),mapping:f.mapping,reasons:(f.rvStat&&f.rvStat.reasons)||{},layout:f.layout||null,amountMode:f.type==='invoices'?(f.amountMode||null):null};f._result=r;wiz.results.push(r);
       for(var ix=0;ix<f.rv.length;ix++){
         var v=f.rv[ix];
         if(v.s==='bad'){r.invalid++;continue}
@@ -12428,7 +12442,7 @@ function renderWizard(){
           '<div style="width:120px;font-size:12px;font-weight:700">'+_wizFieldLabel(fd,f.type)+(req?' <span style="color:var(--danger)">*</span>':'')+'</div>'+
           '<select class="select" style="flex:1;padding:6px 10px;font-size:12px" onchange="wizSetMap('+f.id+',\''+fd+'\',this.value);render()"><option value="">— Skip —</option>'+
           f.headers.map(function(col){return '<option value="'+escAttr(col)+'"'+(f.mapping[fd]===col?' selected':'')+'>'+esc(col)+'</option>'}).join('')+'</select>'+
-          '<div style="width:160px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(_wizSample(f,f.mapping[fd]))+'</div></div>';
+          (function(){var es=f.mapping[fd]?_wizEmptyShare(f,f.mapping[fd]):0;return es>=0.9?'<div style="width:160px;font-size:11px;color:var(--danger);font-weight:700">⚠️ Empty in '+Math.round(es*100)+'% of rows — pick another column</div>':'<div style="width:160px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(_wizSample(f,f.mapping[fd]))+'</div>'})()+'</div>';
       });
       h+='</div>';
     });
