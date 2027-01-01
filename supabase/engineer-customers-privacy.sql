@@ -438,3 +438,7 @@ alter table public.jobs add column if not exists arrived_at timestamptz;
 --   imported file with no HomeLinq field; never used in the books. undo_import_batch also reverts extra details filled onto existing customers.
 -- u2_search_extra_details / u2_search_returns_extra: search_records accepts p.text (matches descriptions, extra details, old invoice numbers)
 --   and returns extra with each row.
+
+-- tidy_years_find_duplicates (1 Jan 2027, applied live): find_duplicates groups across all dates, then keeps
+-- groups whose FIRST record falls in from/to; returns years.cal / years.tax (group counts per calendar / UK tax year,
+-- ignoring the date range). Applied as an in-place edit of the function body (see migration tidy_years_find_duplicates).

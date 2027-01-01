@@ -7544,7 +7544,7 @@ function whatsNewCard(){
 }
 
 // ===== T2: 🧹 Tidy up — possible duplicates side by side, mark / unmark, PDF + spreadsheet =====
-var tidy={kind:'invoices',filters:{},data:null,loading:false,err:'',pick:{},busy:'',shown:30,view:'groups',marked:null,markedLoading:false};
+var tidy={year:undefined,yearMode:'cal',kind:'invoices',filters:{},data:null,loading:false,err:'',pick:{},busy:'',shown:30,view:'groups',marked:null,markedLoading:false};
 var TIDY_FIELDS={
   invoices:[['number','Invoice'],['original_number','Old system no.'],['customer','Customer'],['date','Date'],['total','Total'],['status','Status'],['paid_date','Paid on'],['description','Description'],['address','Property'],['postcode','Postcode'],['imported','Imported'],['dup_status','Label']],
   jobs:[['number','Job'],['customer','Customer'],['date','Date'],['time','Time'],['status','Status'],['price','Price'],['description','Description'],['address','Address'],['postcode','Postcode'],['dup_status','Label']],
@@ -7563,6 +7563,21 @@ function _tdVal(m,f){
 function _tdNorm(v){return String(v||'').toLowerCase().replace(/[^a-z0-9£.]/g,'')}
 function _tdDiffers(g,f){var seen=null,diff=false;(g.members||[]).forEach(function(m){var n=_tdNorm(_tdVal(m,f));if(seen===null)seen=n;else if(n!==seen)diff=true});return diff}
 function _tdFilters(){var f={};var src=tidy.filters||{};['customer','postcode','from','to'].forEach(function(k){if(src[k])f[k]=src[k]});if(src.include_reviewed)f.include_reviewed=true;return f}
+// ---- years: calendar (Jan–Dec) by default, or UK tax years (6 Apr – 5 Apr) ----
+function _tdYearRange(key){var y=parseInt(key,10);if(!y)return null;return key.indexOf('/')!==-1?{from:y+'-04-06',to:(y+1)+'-04-05'}:{from:y+'-01-01',to:y+'-12-31'}}
+function _tdYears(){var d=tidy.data||tidy.yearsData;var yr=(d&&d.years)||(tidy.yearsData&&tidy.yearsData.years);var o=yr&&yr[tidy.yearMode==='tax'?'tax':'cal'];return o||{}}
+function tidyYear(key){tidy.year=key;if(key==='all'){delete tidy.filters.from;delete tidy.filters.to}else{var r=_tdYearRange(key);if(!r)return;tidy.filters.from=r.from;tidy.filters.to=r.to}tidy.data=null;tidy.pick={};tidy.shown=30;render()}
+function tidyYearMode(m){tidy.yearMode=m==='tax'?'tax':'cal';var ks=Object.keys(_tdYears()).sort();tidy.year=undefined;if(ks.length)tidyYear(ks[ks.length-1]);else tidyYear('all')}
+function _tdYearBar(){
+  if(tidy.kind==='customers')return '';
+  var ys=_tdYears(),ks=Object.keys(ys).sort().reverse();if(!ks.length)return '';
+  var tot=0;ks.forEach(function(k){tot+=ys[k]});
+  var chip=function(k,l,n){var on=tidy.year===k;return '<button class="btn '+(on?'btn-primary':'btn-secondary')+' btn-sm" onclick="tidyYear(\''+k+'\')">'+l+' <span style="opacity:.75">('+n+')</span></button>'};
+  return '<div class="card mb-16"><div class="flex-between" style="gap:8px;flex-wrap:wrap;align-items:center"><div class="fw-700 text-sm">📅 Check one year at a time</div>'+
+    '<div class="flex gap-8"><button class="btn '+(tidy.yearMode!=='tax'?'btn-primary':'btn-secondary')+' btn-sm" onclick="tidyYearMode(\'cal\')">Calendar years</button><button class="btn '+(tidy.yearMode==='tax'?'btn-primary':'btn-secondary')+' btn-sm" onclick="tidyYearMode(\'tax\')">Tax years</button></div></div>'+
+    '<div class="flex gap-8 mt-8" style="flex-wrap:wrap">'+ks.map(function(k){return chip(k,k,ys[k])}).join('')+chip('all','All years',tot)+'</div>'+
+    (tidy.year==='custom'?'<div class="text-sm text-muted mt-8">Showing your own dates ('+esc(tidy.filters.from||'…')+' → '+esc(tidy.filters.to||'…')+').</div>':'')+'</div>';
+}
 function tidyLoad(force){
   if(!currentUser||!sb)return;if(tidy.data&&!force)return;
   var f=_tdFilters(),key=tidy.kind+'|'+JSON.stringify(f);
@@ -7572,6 +7587,10 @@ function tidyLoad(force){
     if(seq!==tidy.seq)return;                                // a newer check replaced this one
     tidy.loading=false;
     if(r.error){tidy.err='Couldn\'t check for duplicates — '+r.error.message;tidy.data={groups:[],summary:{}}}else tidy.data=r.data||{groups:[],summary:{}};
+    if(tidy.data.years)tidy.yearsData={years:tidy.data.years};
+    if(tidy.year===undefined&&tidy.kind!=='customers'&&!r.error){var ks=Object.keys(_tdYears()).sort();
+      if(ks.length>1){tidyYear(ks[ks.length-1]);return}            // opens on the latest year with something to check
+      tidy.year='all'}
     if(S.screen==='tidy')render();
   });
 }
@@ -7581,15 +7600,18 @@ function tidyMarkedLoad(){
     tidy.markedLoading=false;tidy.marked=r.error?[]:((r.data&&r.data[tidy.kind]&&r.data[tidy.kind].rows)||[]);if(S.screen==='tidy')render();
   });
 }
-function tidyKind(k){tidy.kind=k;tidy.data=null;tidy.pick={};tidy.shown=30;tidy.marked=null;tidy.view='groups';render()}
+function tidyKind(k){tidy.kind=k;tidy.year=undefined;tidy.yearsData=null;tidy.filters={};tidy.data=null;tidy.pick={};tidy.shown=30;tidy.marked=null;tidy.view='groups';render()}
 function tidyView(v){tidy.view=v;if(v==='marked')tidy.marked=null;render()}
 function tidyFilter(){
   var g=function(id){var e=document.getElementById('td-'+id);return e?String(e.value||'').trim():''};
   var rv=document.getElementById('td-rev');
   tidy.filters={customer:g('cust'),postcode:g('pc'),from:g('from'),to:g('to'),include_reviewed:!!(rv&&rv.checked)};
+  var yr=tidy.year&&tidy.year!=='all'&&tidy.year!=='custom'?_tdYearRange(tidy.year):null;
+  tidy.year=!tidy.filters.from&&!tidy.filters.to?'all':(yr&&yr.from===tidy.filters.from&&yr.to===tidy.filters.to?tidy.year:'custom');
+  tidy.yearsData=null;
   tidy.data=null;tidy.pick={};tidy.shown=30;render();
 }
-function tidyClear(){tidy.filters={};tidy.data=null;tidy.pick={};tidy.shown=30;render()}
+function tidyClear(){tidy.filters={};tidy.year='all';tidy.yearsData=null;tidy.data=null;tidy.pick={};tidy.shown=30;render()}
 function tidyPick(gi,id){tidy.pick[gi]=id;render()}
 function _tdGroup(gi){return tidy.data&&tidy.data.groups?tidy.data.groups[gi]:null}
 // what leaves the books if everything but the original is marked
@@ -7661,6 +7683,7 @@ function pgTidy(){
   h+='<div class="flex gap-8 mb-16" style="flex-wrap:wrap">'+tab('invoices','Invoices')+tab('jobs','Jobs')+tab('customers','Customers')+
     (tidy.kind!=='customers'?'<span style="width:12px"></span><button class="btn '+(tidy.view==='groups'?'btn-primary':'btn-secondary')+' btn-sm" onclick="tidyView(\'groups\')">Possible duplicates</button><button class="btn '+(tidy.view==='marked'?'btn-primary':'btn-secondary')+' btn-sm" onclick="tidyView(\'marked\')">🔁 Marked</button>':'')+'</div>';
   if(tidy.view==='marked'&&tidy.kind!=='customers')return h+_tdMarkedList();
+  h+=_tdYearBar();
   h+='<div class="card mb-16"><div class="flex gap-8" style="flex-wrap:wrap;align-items:flex-end">'+
     '<div><label class="label">Customer</label><input class="input" id="td-cust" value="'+escAttr(f.customer||'')+'" placeholder="Name"></div>'+
     '<div><label class="label">Postcode</label><input class="input" id="td-pc" style="width:110px" value="'+escAttr(f.postcode||'')+'" placeholder="e.g. M16"></div>'+
@@ -7675,7 +7698,7 @@ function pgTidy(){
   h+='<div class="stats-grid" style="grid-template-columns:repeat(3,1fr)"><div class="card stat-card"><div class="stat-label">Very likely</div><div class="stat-value" style="color:'+(sm.very_likely?'var(--danger)':'inherit')+'">'+(sm.very_likely||0)+'</div></div>'+
     '<div class="card stat-card"><div class="stat-label">Worth a look</div><div class="stat-value">'+(sm.check||0)+'</div></div>'+
     '<div class="card stat-card"><div class="stat-label">'+(tidy.kind==='customers'?'Pairs':'Records involved')+'</div><div class="stat-value">'+(tidy.kind==='invoices'?(sm.invoices||0):(sm.groups||0))+'</div></div></div>';
-  if(!gs.length)return h+'<div class="card"><div class="text-sm">✨ No possible duplicates'+(f.customer||f.postcode||f.from||f.to?' for this search':'')+'.</div></div>';
+  if(!gs.length)return h+'<div class="card"><div class="text-sm">✨ No possible duplicates'+(tidy.year&&tidy.year!=='all'&&tidy.year!=='custom'?' in '+esc(tidy.year):(f.customer||f.postcode||f.from||f.to?' for this search':''))+'.</div></div>';
   gs.slice(0,tidy.shown).forEach(function(g,gi){h+=_tdGroupCard(g,gi)});
   if(gs.length>tidy.shown)h+='<div style="text-align:center"><button class="btn btn-secondary" onclick="tidy.shown+=30;render()">Show more ('+(gs.length-tidy.shown)+' left)</button></div>';
   return h;
@@ -7699,14 +7722,16 @@ function _tdCsv(kind,d){
     });
   });
   if(!rows.length){toast('success','No possible duplicates to download');return}
-  _bkSave(new Blob([Papa.unparse(rows)],{type:'text/csv;charset=utf-8;'}),'HomeLinq-possible-duplicates_'+kind+'_'+localDateKey(new Date())+'.csv');
+  _bkSave(new Blob([Papa.unparse(rows)],{type:'text/csv;charset=utf-8;'}),'HomeLinq-possible-duplicates_'+kind+(_tdYearLabel(_tdFilters())?'_'+_tdYearLabel(_tdFilters()).replace('/','-'):'')+'_'+localDateKey(new Date())+'.csv');
   toast('success',rows.length+' rows downloaded');
 }
+// "2025" or "2025/26" when the dates are exactly one year, else ''
+function _tdYearLabel(f){f=f||{};var y=parseInt(String(f.from||'').substring(0,4),10);if(!y)return '';if(f.from===y+'-01-01'&&f.to===y+'-12-31')return String(y);if(f.from===y+'-04-06'&&f.to===(y+1)+'-04-05')return y+'/'+String(y+1).substring(2);return ''}
 function _tdPdf(kind,filters,d){
   if(typeof window.jspdf==='undefined'){toast('error','PDF library still loading — try again in a moment');return}
   var doc=new window.jspdf.jsPDF({unit:'mm',format:'a4',orientation:'landscape'}),flds=TIDY_FIELDS[kind]||[],gs=d.groups||[],sm=d.summary||{};
   var who=(S.engineer&&(S.engineer.business||S.engineer.name))||'';
-  doc.setFontSize(16);doc.text('Possible duplicate '+kind,14,16);
+  doc.setFontSize(16);doc.text('Possible duplicate '+kind+(_tdYearLabel(filters)?' — '+(_tdYearLabel(filters).indexOf('/')!==-1?'tax year ':'')+_tdYearLabel(filters):''),14,16);
   doc.setFontSize(9);doc.setTextColor(100);
   var fl=[];if(filters.customer)fl.push('customer "'+filters.customer+'"');if(filters.postcode)fl.push('postcode '+filters.postcode);if(filters.from)fl.push('from '+filters.from);if(filters.to)fl.push('to '+filters.to);
   doc.text((who?who+' · ':'')+'Made '+new Date().toLocaleDateString('en-GB')+' with HomeLinq Pro'+(fl.length?' · '+fl.join(', '):''),14,22);
@@ -7731,13 +7756,17 @@ function _tdPdf(kind,filters,d){
       y=doc.lastAutoTable.finalY+8;
     }
   });
-  doc.save('HomeLinq-possible-duplicates_'+kind+'_'+localDateKey(new Date())+'.pdf');
+  doc.save('HomeLinq-possible-duplicates_'+kind+(_tdYearLabel(filters)?'_'+_tdYearLabel(filters).replace('/','-'):'')+'_'+localDateKey(new Date())+'.pdf');
   toast('success','Report downloaded');
 }
 // ---- called from the Moti chat card ----
 window.motiOpenTidy=function(card){
   card=card||{};tidy.kind=['invoices','jobs','customers'].indexOf(card.kind)!==-1?card.kind:'invoices';
-  tidy.filters=card.filters||{};tidy.data=null;tidy.pick={};tidy.shown=30;tidy.view='groups';tidy.marked=null;go('tidy');
+  tidy.filters=card.filters||{};tidy.yearsData=null;
+  (function(){var fr=tidy.filters.from,to=tidy.filters.to;tidy.year=undefined;if(!fr&&!to){tidy.year='all';return}
+    var y=parseInt(String(fr||'').substring(0,4),10);if(!y){tidy.year='custom';return}
+    if(fr===y+'-01-01'&&to===y+'-12-31'){tidy.year=String(y);tidy.yearMode='cal'}else if(fr===y+'-04-06'&&to===(y+1)+'-04-05'){tidy.year=y+'/'+String(y+1).substring(2);tidy.yearMode='tax'}else tidy.year='custom'})();
+  tidy.data=null;tidy.pick={};tidy.shown=30;tidy.view='groups';tidy.marked=null;go('tidy');
 };
 window.motiTidyDownload=function(card,fmt){card=card||{};tidyDownload(fmt==='csv'?'csv':'pdf',['invoices','jobs','customers'].indexOf(card.kind)!==-1?card.kind:'invoices',card.filters||{})};
 
