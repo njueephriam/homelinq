@@ -426,3 +426,9 @@ alter table public.jobs add column if not exists arrived_at timestamptz;
 -- dup_t1f: search_records(p) — customers/invoices/jobs by name, postcode, address, number, email, phone, dates, amount, status, label;
 --   dup_mark(kind, ids, status, original, via) — owner-checked, the original is settled too, chasing stopped; logs unless via = 'moti'.
 -- Edge function moti-engineer v24 (Supabase version 25): split into index.ts + tools.ts + config.ts.
+
+-- ===== 1 Jan 2027 · T3 import duplicate checks (applied live) =====
+-- dup_t3_undo_reverts_invoice_addresses: undo_import_batch also reverts property addresses an import added to invoices that were
+--   already in HomeLinq (fills with t = 'invoices'; only where the value is still what the import added).
+-- App: import wizard maps a property address/postcode for invoices, flags near matches as dup_status = 'possible', and can top up
+--   addresses on invoices already imported (matched by the old invoice number).
