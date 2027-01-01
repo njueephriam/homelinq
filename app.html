@@ -728,7 +728,7 @@ function loadEngineerData() {
           amt: j.price || 0, st: j.status || 'upcoming', mi: j.miles || 0,
           lat: (j.lat===null||j.lat===undefined)?null:Number(j.lat), lng: (j.lng===null||j.lng===undefined)?null:Number(j.lng), geoStatus: j.geo_status || '', geoLabel: j.geo_label || '',
           routeOrder: (j.route_order===null||j.route_order===undefined)?null:j.route_order, plannedArrival: j.planned_arrival || '', roadMiles: j.road_miles,
-          onWayAt: j.on_way_at || null, eta: j.eta || '', arrivedAt: j.arrived_at || null,
+          onWayAt: j.on_way_at || null, eta: j.eta || '', arrivedAt: j.arrived_at || null, extra: j.extra || null,
           type: j.source || 'direct', company: j.company_name || null, compRef: j.company_ref || '',
           expenses: [],
           parts: j.parts ? (typeof j.parts === 'string' ? JSON.parse(j.parts) : j.parts) : [],
@@ -789,7 +789,7 @@ function loadEngineerData() {
           type: (inv.meta&&inv.meta.type)||undefined, company: (inv.meta&&inv.meta.company)||undefined, compRef: (inv.meta&&inv.meta.compRef)||undefined,
           vatNumber: (inv.meta&&inv.meta.vatNumber)||'',
           dupStatus: inv.dup_status || null, dupOf: inv.dup_of || null, siteAddr: inv.site_address || '', sitePostcode: inv.site_postcode || '',
-          origNum: (inv.meta&&inv.meta.originalNumber)||'',
+          origNum: (inv.meta&&inv.meta.originalNumber)||'', srcRows: (inv.meta&&inv.meta.sourceRows)||null, extra: inv.extra || null,
           _supaId: inv.id
         };
       });
@@ -9114,7 +9114,7 @@ function pgEditJob(){
     invCard+
     bottomButtons+'</div>'+
     expSection+
-    photosSection+'</div>';
+    photosSection+_oldSysCard(j.extra)+'</div>';
 }
 
 // ===== ADD CUSTOMER =====
@@ -9329,7 +9329,7 @@ function pgCustDetail(){
       var pm=inv.paidMethod?paymentMethods[inv.paidMethod]:null;
       return '<div style="display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid rgba(0,0,0,.08)"><div style="flex:1"><div class="fw-700" style="font-size:13px">'+inv.id+' — '+esc(inv.desc)+'</div><div class="text-sm text-muted">Sent '+inv.date+' · '+age+' days ago'+(inv.chaseCount?' · '+inv.chaseCount+' reminder'+(inv.chaseCount>1?'s':'')+' sent':'')+'</div></div><div class="fw-800" style="font-size:15px;color:#92400E">£'+(inv.amt+inv.vat).toFixed(2)+'</div><div class="flex gap-8"><button class="btn btn-success btn-sm" onclick="event.stopPropagation();markInvPaid(\''+inv.id+'\',\'manual\')" style="padding:4px 8px;font-size:11px">✓ Paid</button><button class="btn btn-sm btn-secondary" onclick="event.stopPropagation();go(\'invoiceDetail\',{iid:\''+inv.id+'\'})" style="padding:4px 8px;font-size:11px">View</button></div></div>';
     }).join('')+'</div>':'')+
-    paDncCard(c)+'<div class="grid-2"><div class="card"><div class="card-title mb-16">'+(isComp?'Company':'Contact')+' Details</div>'+
+    paDncCard(c)+(c.extra?_oldSysCard(c.extra).replace('card mt-24','card mb-16'):'')+'<div class="grid-2"><div class="card"><div class="card-title mb-16">'+(isComp?'Company':'Contact')+' Details</div>'+
     (c.email?'<div class="field"><div class="label">'+(isComp?'Invoicing ':'')+'Email</div><div style="display:flex;align-items:center;gap:8px"><span>'+esc(c.email)+'</span></div></div>':
     '<div class="field"><div class="label">Email</div><div style="color:var(--warning);font-weight:700">⚠️ No email — <a href="#" onclick="event.preventDefault();toast(\'success\',\'Edit form would open\')" style="color:var(--primary)">add one</a> to send invoices automatically</div></div>')+
     '<div class="field"><div class="label">Phone</div><div>'+(c.phone||'—')+'</div></div>'+
@@ -9483,7 +9483,7 @@ function pgInvDetail(){
   return '<button class="back-btn" onclick="go(\'invoices\')">← Back</button><div class="main-header"><div class="flex-between"><div><h1>'+i.id+'</h1><p>'+i.cust+(i.custEmail?' · '+i.custEmail:'')+'</p></div><div class="flex gap-8">'+(i.st==='unpaid'?'<button class="btn btn-success btn-sm" onclick="markInvPaid(\''+i.id+'\',\'manual\')">✓ Mark Paid</button><button class="btn btn-warning btn-sm" onclick="sendChase(\''+i.id+'\')">📧 Send Reminder</button>':statusBadge)+'<button class="btn btn-primary btn-sm" onclick="sendInvoiceEmail(\''+escAttr(String(i.id))+'\')">📤 Resend</button><button class="btn btn-secondary btn-sm" onclick="printInvoice(\''+escAttr(String(i.id))+'\')">📥 PDF</button></div></div></div>'+
     '<div class="grid-2"><div class="card" style="max-width:none">'+buildProInvoiceHTML(i)+
     payLinkHTML+'</div>'+
-    '<div>'+paidInfoHTML+chaseHTML+
+    '<div>'+paidInfoHTML+chaseHTML+_oldSysCard(i.extra,i)+
     (i.st==='unpaid'?'<div class="card mt-24"><div class="card-title mb-16">Quick Actions</div>'+
     '<div style="display:flex;flex-direction:column;gap:8px">'+
     '<button class="btn btn-success btn-block" onclick="markInvPaid(\''+i.id+'\',\'bank_transfer\')">🏦 Paid by Bank Transfer</button>'+
@@ -11316,6 +11316,7 @@ function _wizRow(f,row,ix){
     o.rec={engineer_id:uid,date:dx||today,description:fullDesc,amount:am.v,category:(cat||'other').toLowerCase(),category_label:cat||'Other',has_receipt:false,created_via:'import'};
   }
   o.bad=r.some(function(x){return WIZ_BAD[x]});
+  if(o.rec){var xd=_wizExtraFor(f,row);if(xd){if(f.type==='certificates'){o.rec.data=o.rec.data||{};o.rec.data.extra=xd}else o.rec.extra=xd}}
   return o;
 }
 // Existing records, read 1,000 at a time so duplicates are checked against everything already in HomeLinq
@@ -11390,7 +11391,7 @@ function _wizGroupRows(f){
       var vat=m.vat?(mode==='repeat'?_wizMoney(first[m.vat]).v:Math.round(vsum*100)/100):0;
       if(m.total)r[m.total]=String(total);if(m.vat)r[m.vat]=String(vat);
       if(m.items)r[m.items]=lines.map(function(l){return l.desc}).join(' · ');
-      r.__lines=lines;r.__src=p.map(function(x){return x.ri+2});if(twice)r.__twice=twice;
+      r.__lines=lines;r.__src=p.map(function(x){return x.ri+2});r.__raw=p.map(function(x){return x.row});if(twice)r.__twice=twice;
       if(parts.length>1&&pi>0){r.__origNum=_impStr(first[m.number]);r[m.number]=r.__origNum+'-'+(pi+1);r.__reused=true}
       else if(parts.length>1){r.__reusedFirst=true}
       res.push(r);
@@ -11468,7 +11469,7 @@ function _wizNearAdd(map,key,pc,ref){(map[key]=map[key]||[]).push({pc:pc||'',ref
 function _wizNearHit(map,key,pc){var a=map&&map[key];if(!a)return false;for(var i=0;i<a.length;i++){if(!pc||!a[i].pc||a[i].pc===pc)return a[i].ref||true}return false}
 function _wizLoadExisting(cb){
   var ex={keys:{customers:{},jobs:{},invoices:{},certificates:{},expenses:{}},cust:{},names:{},near:{invoices:{},jobs:{}},inv:{},invById:{}};
-  var jobs=[['engineer_customers','id,full_name,email,phone,address,postcode',function(rows){rows.forEach(function(c){
+  var jobs=[['engineer_customers','id,full_name,email,phone,address,postcode,extra',function(rows){rows.forEach(function(c){
       ex.cust[c.id]=c;var e=_impStr(c.email).toLowerCase();if(e)ex.keys.customers['e:'+e]=c.id;var pk=_impPhoneKey(c.phone);if(pk)ex.keys.customers['p:'+pk]=c.id;
       var nk=_wizNameKey(c.full_name);if(nk){ex.keys.customers['np:'+nk+'|'+_impStr(c.postcode).replace(/\s/g,'').toLowerCase()]=c.id;ex.names[nk]=c.full_name;
         if(!_impStr(c.email)&&!_impStr(c.phone)&&!_impStr(c.postcode))ex.keys.customers['n0:'+nk]=c.id}})}],
@@ -11730,6 +11731,27 @@ function _wizRvCard(f){
   if(f.rvOpen)h+=_wizRvTable(f);
   return h+'</div>';
 }
+// ===== U2: every column kept — columns with no HomeLinq field are saved as "extra details" (never used in the books) =====
+function _wizUnusedCols(f){var used={};Object.keys(f.mapping||{}).forEach(function(k){if(f.mapping[k])used[f.mapping[k]]=1});
+  return (f.headers||[]).filter(function(h){return !used[h]&&String(h).indexOf('__')!==0&&String(h).indexOf('Edited ')!==0})}
+function _wizExtraFor(f,row){
+  var cols=_wizUnusedCols(f).filter(function(h){return !(f.ignoreCols&&f.ignoreCols[h])});if(!cols.length)return null;
+  var src=row.__raw||[row],ex={},n=0;
+  cols.forEach(function(h){var vals=[],seen={};src.forEach(function(r){var v=_impStr(r[h]);if(v&&!seen[v]){seen[v]=1;vals.push(v)}});
+    if(vals.length){ex[h]=vals.join(' · ').substring(0,500);n++}});
+  return n?ex:null;
+}
+function wizToggleIgnore(fid,col){var f=_wizFile(fid);if(!f)return;if(typeof col==='number')col=(f.headers||[])[col];if(col===undefined)return;if(!f.ignoreCols)f.ignoreCols={};if(f.ignoreCols[col])delete f.ignoreCols[col];else f.ignoreCols[col]=true;render()}
+// "From your old system" card for a record page
+function _oldSysCard(extra,info){
+  var keys=extra?Object.keys(extra):[],ln=[];
+  if(info&&info.origNum)ln.push('Number in your old system: <strong>'+esc(info.origNum)+'</strong>');
+  if(info&&info.srcRows&&info.srcRows.length)ln.push('From row'+(info.srcRows.length>1?'s '+info.srcRows[0]+'–'+info.srcRows[info.srcRows.length-1]+' ('+info.srcRows.length+' lines)':' '+info.srcRows[0])+' of the imported file');
+  if(!keys.length&&!ln.length)return '';
+  return '<div class="card mt-24"><div class="card-title mb-8">🗂️ From your old system</div>'+(ln.length?'<div class="text-sm text-muted mb-8">'+ln.join(' · ')+'</div>':'')+
+    (keys.length?'<div class="table-wrap"><table style="width:100%;font-size:13px"><tbody>'+keys.map(function(k){return '<tr><td class="text-muted" style="width:40%">'+esc(k)+'</td><td>'+esc(String(extra[k]))+'</td></tr>'}).join('')+'</tbody></table></div><div class="text-muted" style="font-size:11px;margin-top:4px">Kept as it was in your file. Not used in your books.</div>':'')+'</div>';
+}
+
 // ===== R: "Before you import" report — what the files are, where every column goes, the money, duplicates side by side, anything odd =====
 var WIZ_FIELD_LABEL={name:'Name',email:'Email',phone:'Phone',address:'Address',postcode:'Postcode',company:'Company',date:'Date',customer:'Customer',type:'Job type',
   description:'Description',price:'Price',status:'Status / paid',time:'Time',ref:'Job number',number:'Invoice number',dueDate:'Due date',total:'Amount / total',vat:'VAT',
@@ -11815,9 +11837,9 @@ function _wizReport(){
   h+=sec('what','1 · What\'s in your files',what,true);
   // 2. where every column goes
   var cols=files.map(function(f){var used={},rows=[];Object.keys(f.mapping).forEach(function(fd){if(f.mapping[fd])used[f.mapping[fd]]=fd});
-    (f.headers||[]).forEach(function(hd){rows.push('<tr><td>'+esc(hd)+'</td><td>'+(used[hd]?'→ '+_wizFieldLabel(used[hd],f.type):'<span class="text-muted">not used yet — kept as extra details in a coming update</span>')+'</td></tr>')});
-    var n=(f.headers||[]).filter(function(x){return !used[x]}).length;
-    return '<div class="text-sm fw-700 mt-8">'+esc(f.name)+(n?' <span class="text-muted" style="font-weight:400">('+n+' column'+(n>1?'s':'')+' not used)</span>':'')+'</div><div class="table-wrap"><table style="width:100%;font-size:12px"><tbody>'+rows.join('')+'</tbody></table></div>'}).join('');
+    (f.headers||[]).forEach(function(hd){rows.push('<tr><td>'+esc(hd)+'</td><td>'+(used[hd]?'→ '+_wizFieldLabel(used[hd],f.type):(f.ignoreCols&&f.ignoreCols[hd]?'<span class="text-muted">✕ ignored</span> <button class="btn btn-secondary btn-sm" style="padding:2px 8px;font-size:11px" onclick="wizToggleIgnore('+f.id+','+(f.headers||[]).indexOf(hd)+')">Keep it</button>':'→ 🗂️ extra details <span class="text-muted">(shown on the record, not in your books)</span> <button class="btn btn-secondary btn-sm" style="padding:2px 8px;font-size:11px" onclick="wizToggleIgnore('+f.id+','+(f.headers||[]).indexOf(hd)+')">Ignore</button>'))+'</td></tr>')});
+    var n=(f.headers||[]).filter(function(x){return !used[x]&&!(f.ignoreCols&&f.ignoreCols[x])}).length;
+    return '<div class="text-sm fw-700 mt-8">'+esc(f.name)+(n?' <span class="text-muted" style="font-weight:400">('+n+' column'+(n>1?'s':'')+' kept as extra details)</span>':'')+'</div><div class="table-wrap"><table style="width:100%;font-size:12px"><tbody>'+rows.join('')+'</tbody></table></div>'}).join('');
   h+=sec('cols','2 · Where every column goes',cols,false);
   // 3. money
   var money=files.filter(function(f){return f.type==='invoices'}).map(function(f){return '<div class="text-sm fw-700">'+esc(f.name)+'</div>'+_wizMoneyCard(f)}).join('');
@@ -11858,7 +11880,7 @@ function wizReportPdf(){
     if(f.type==='invoices'&&f.rvStat.years&&doc.autoTable){var ys=f.rvStat.years;
       doc.autoTable({startY:y,head:[['Tax year','In your file','HomeLinq will record','Difference']],body:Object.keys(ys).sort().map(function(k){var d=Math.round((ys[k].file-ys[k].rec)*100)/100;return [k,'£'+ys[k].file.toFixed(2),'£'+ys[k].rec.toFixed(2),Math.abs(d)<0.005?'matches':'£'+d.toFixed(2)+' less']}),styles:{fontSize:8},headStyles:{fillColor:[13,148,136]},margin:{left:14,right:14}});
       y=doc.lastAutoTable.finalY+6}
-    var cols=(f.headers||[]).map(function(hd){var fd=null;Object.keys(f.mapping).forEach(function(k){if(f.mapping[k]===hd)fd=k});return [hd,fd?_wizFieldLabel(fd,f.type):'not used']});
+    var cols=(f.headers||[]).map(function(hd){var fd=null;Object.keys(f.mapping).forEach(function(k){if(f.mapping[k]===hd)fd=k});return [hd,fd?_wizFieldLabel(fd,f.type):(f.ignoreCols&&f.ignoreCols[hd]?'ignored':'extra details')]});
     if(doc.autoTable&&cols.length){doc.autoTable({startY:y,head:[['Column in your file','Goes to']],body:cols,styles:{fontSize:8},headStyles:{fillColor:[100,116,139]},margin:{left:14,right:14}});y=doc.lastAutoTable.finalY+6}
     if(y>260){doc.addPage();y=16}
   });
@@ -11888,7 +11910,7 @@ function _wizRenderReview(){
   return h;
 }
 function _wizFillPatch(ex,rec){
-  var p={};['email','phone','address','postcode'].forEach(function(k){if(rec[k]&&!_impStr(ex[k]))p[k]=rec[k]});return p;
+  var p={};['email','phone','address','postcode'].forEach(function(k){if(rec[k]&&!_impStr(ex[k]))p[k]=rec[k]});if(rec.extra&&!ex.extra)p.extra=rec.extra;return p;
 }
 function _wizIsNetErr(e){return !e||!e.code||/fetch|network|load failed|timed? ?out|connection/i.test(String(e.message||''))}
 function _wizSaveProgress(status){
@@ -13052,7 +13074,7 @@ function loadEngineerCustomers() {
         id: c.id, _supaId: c.id, linkedCustomerId: c.linked_customer_id || null,
         name: _nm, ini: (_nm || 'XX').split(' ').map(function(w){return w[0]||''}).join('').substring(0,2).toUpperCase(),
         addr: c.address || '', email: c.email || '', phone: c.phone || '',
-        postcode: c.postcode || '', houseNumber: c.house_number || '', doNotContact: !!c.do_not_contact,
+        postcode: c.postcode || '', houseNumber: c.house_number || '', doNotContact: !!c.do_not_contact, extra: c.extra || null,
         boiler: c.boiler || '—', company: c.is_company ? _nm : '',
         contactPerson: c.contact_person || '', refPrefix: c.ref_prefix || '',
         last: '', next: '', jobs: 0, spent: 0, c: c.is_company ? 'purple' : 'teal', isCompany: !!c.is_company, hist: [],

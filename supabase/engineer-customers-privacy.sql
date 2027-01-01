@@ -432,3 +432,9 @@ alter table public.jobs add column if not exists arrived_at timestamptz;
 --   already in HomeLinq (fills with t = 'invoices'; only where the value is still what the import added).
 -- App: import wizard maps a property address/postcode for invoices, flags near matches as dup_status = 'possible', and can top up
 --   addresses on invoices already imported (matched by the old invoice number).
+
+-- ===== 1 Jan 2027 · U2 extra details (applied live) =====
+-- u2_extra_details_columns: extra jsonb on invoices, jobs, engineer_customers, general_expenses (certificates use data.extra) — columns from an
+--   imported file with no HomeLinq field; never used in the books. undo_import_batch also reverts extra details filled onto existing customers.
+-- u2_search_extra_details / u2_search_returns_extra: search_records accepts p.text (matches descriptions, extra details, old invoice numbers)
+--   and returns extra with each row.
