@@ -408,3 +408,12 @@ alter table public.jobs add column if not exists arrived_at timestamptz;
 -- pa1c_cron_every_15_min: pg_cron enabled; job 'moti-pa-tick' */15 * * * * → private.moti_pa_tick() → POST moti-pa {action:'tick'} with x-moti-pa-key.
 -- pa1d_key_check_service_role: grant execute on moti_pa_key_ok to service_role.
 -- Edge function moti-pa v1 (verify_jwt false; own checks: scheduler key for tick, engineer login for test_task, contact token for stop link).
+
+-- ===== 1 Jan 2027 · PA-1b push notifications (applied live) =====
+-- pa1e_push_notifications: moti_tasks.notified_at; moti_pa_push_keys() (service role only). NOTE: push_subscriptions already existed
+--   (engineer_id, endpoint unique, subscription jsonb) from the Moti widget, so its create was skipped.
+-- pa1f_push_use_existing_table: dropped duplicate policy/index added by pa1e; push_subscribe(p_subscription jsonb, p_ua) and
+--   push_unsubscribe(p_endpoint) for the app (auth.uid() only; a shared phone moves to whoever turned it on last; max 5 devices).
+-- Spare key pair generated in pa1e removed from private.app_secrets — moti-pa uses the existing VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY
+--   project secrets (public key = moti/config.js), so one phone subscription serves the Moti widget and Moti PA.
+-- Edge function moti-pa v3: push to the engineer's devices; tick notifies once per new awaiting task (not in quiet hours); test_push action.

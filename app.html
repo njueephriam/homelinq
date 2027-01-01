@@ -540,7 +540,7 @@ function loadUserProfile(role) {
       if(!S.engineer._onboarded && needsOnboarding()){
         go('onboarding');
       } else {
-        go('dashboard');
+        if(window._hlView==='today'){window._hlView='';go('today')}else go('dashboard');
       }
       loadEngineerData();
       loadStripeStatus();
@@ -7621,6 +7621,7 @@ function pgToday(){
     '<div class="flex gap-8"><button class="btn btn-secondary btn-sm" onclick="paLoad(true)">↻ Refresh</button><button class="btn btn-secondary btn-sm" onclick="go(\'settings\')">⚙️ Moti settings</button></div></div></div>';
   if(pa.loading&&!pa.tasks)return h+'<div class="card"><div class="text-sm text-muted">Loading…</div></div>';
   if(pa.err)h+='<div class="card mb-16"><div class="text-sm" style="color:var(--danger)">'+esc(pa.err)+'</div></div>';
+  h+=_paPushRow(true);
   h+='<div class="card-title mb-8" style="margin-top:4px">Needs your OK'+(aw.length?' ('+aw.length+')':'')+'</div>';
   if(aw.length)h+=aw.map(_paTaskCard).join('');
   else h+='<div class="card mb-16"><div class="text-sm text-muted">Nothing waiting. '+(all.length?'':'Moti\'s routines — morning brief, end of day, reminders, chasing and reports — are switching on one by one in the coming updates, and what they prepare will appear here.')+'</div>'+
@@ -7659,7 +7660,7 @@ function paSetField(f,el){
 }
 function _paSettingsCard(){
   paSetLoad();
-  var h='<div class="card mb-16"><div class="card-title mb-8">🤖 Moti, your assistant</div>';
+  var h='<div class="card mb-16"><div class="card-title mb-8">🤖 Moti, your assistant</div>'+_paPushRow(false);
   if(!pa.set)return h+'<div class="text-sm text-muted">Loading…</div></div>';
   var s=pa.set,ti=function(f){return '<input type="time" class="input" style="width:auto;display:inline-block" value="'+escAttr(String(s[f]||''))+'" onchange="paSetField(\''+f+'\',this)">'};
   var sel=function(f,opts){return '<select class="input" style="width:auto;display:inline-block" onchange="paSetField(\''+f+'\',this)">'+opts.map(function(o){return '<option value="'+o[0]+'"'+(String(s[f])===String(o[0])?' selected':'')+'>'+o[1]+'</option>'}).join('')+'</select>'};
@@ -7676,6 +7677,65 @@ function _paSettingsCard(){
     '<div class="mb-8">⭐ Your Google review link (optional): <input class="input" style="max-width:360px" placeholder="https://g.page/r/…" value="'+escAttr(s.review_url||'')+'" onchange="paSetField(\'review_url\',this)"><div class="text-muted" style="font-size:11px">Without one, customers are asked to review you on HomeLinq.</div></div>'+
   '</div></div>';
   return h;
+}
+// ---- PA-1b: push notifications on this device (same keys and subscription as the Moti widget) ----
+var paPush={state:'',busy:false};
+function _paPushKey(){return (window.MOTI_CONFIG&&window.MOTI_CONFIG.VAPID_PUBLIC_KEY)||''}
+function _paU8(b64){var pad=new Array((4-b64.length%4)%4+1).join('='),s=atob((b64+pad).replace(/-/g,'+').replace(/_/g,'/')),a=new Uint8Array(s.length);for(var i=0;i<s.length;i++)a[i]=s.charCodeAt(i);return a}
+function paPushCheck(){
+  if(paPush.state)return;
+  if(!('serviceWorker' in navigator)||!('PushManager' in window)||!('Notification' in window)||!_paPushKey()){paPush.state=(/iPhone|iPad|iPod/.test(navigator.userAgent)&&!isPWA)?'ios':'unsupported';return}
+  if(Notification.permission==='denied'){paPush.state='denied';return}
+  paPush.state='checking';
+  navigator.serviceWorker.ready.then(function(reg){return reg.pushManager.getSubscription()}).then(function(s){
+    var on=!!(s&&Notification.permission==='granted');paPush.state=on?'on':'off';
+    if(on)_paPushSave(s,false);   // keep this device linked to whoever is signed in
+    render();
+  }).catch(function(){paPush.state='off';render()});
+}
+function _paPushSave(sub,test){
+  return sb.rpc('push_subscribe',{p_subscription:sub.toJSON(),p_ua:String(navigator.userAgent||'').substring(0,300)}).then(function(r){
+    if(r.error){paPush.busy=false;toast('error','Couldn\'t turn on notifications — '+r.error.message);render();return}
+    paPush.state='on';paPush.busy=false;render();
+    if(test)paPushTest();
+  });
+}
+function paPushOn(){
+  if(paPush.busy)return;paPush.busy=true;render();
+  var fired=false,done=function(p){
+    if(fired)return;fired=true;
+    if(p!=='granted'){paPush.busy=false;paPush.state=p==='denied'?'denied':'off';render();toast('error',p==='denied'?'Notifications are blocked — allow them for HomeLinq in your phone or browser settings':'Notifications not turned on');return}
+    navigator.serviceWorker.ready.then(function(reg){
+      return reg.pushManager.getSubscription().then(function(ex){return ex||reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:_paU8(_paPushKey())})});
+    }).then(function(sub){return _paPushSave(sub,true)}).catch(function(e){paPush.busy=false;render();toast('error','This device couldn\'t turn on notifications'+(e&&e.message?' — '+e.message:''))});
+  };
+  try{var r=Notification.requestPermission(done);if(r&&r.then)r.then(done)}catch(e){paPush.busy=false;render();toast('error','This browser can\'t show notifications')}
+}
+function paPushOff(){
+  if(paPush.busy)return;paPush.busy=true;render();
+  navigator.serviceWorker.ready.then(function(reg){return reg.pushManager.getSubscription()}).then(function(s){
+    if(!s)return null;var ep=s.endpoint;return s.unsubscribe().then(function(){return sb.rpc('push_unsubscribe',{p_endpoint:ep})});
+  }).then(function(){paPush.busy=false;paPush.state='off';toast('success','Notifications turned off on this device');render()})
+  .catch(function(){paPush.busy=false;render();toast('error','Couldn\'t turn them off — try again')});
+}
+function paPushTest(){
+  sb.auth.getSession().then(function(sRes){
+    var token=(sRes.data&&sRes.data.session)?sRes.data.session.access_token:'';
+    return fetch(STRIPE_EDGE_URL+'/moti-pa',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token,'apikey':SUPABASE_KEY},body:JSON.stringify({action:'test_push'})}).then(function(r){return r.json()});
+  }).then(function(res){
+    if(res&&res.error){toast('error',res.error);return}
+    toast(res&&res.sent?'success':'error',res&&res.sent?'Notifications are on — a test is on its way':'Turned on, but the test didn\'t reach this device. Try again in a minute.');
+  }).catch(function(){toast('error','Couldn\'t reach Moti to send a test')});
+}
+function _paPushRow(compact){
+  paPushCheck();
+  var st=paPush.state,b=paPush.busy;
+  var txt={on:'🔔 Notifications are on for this device',off:'🔕 Get a notification when Moti has something ready for your OK',denied:'🔕 Notifications are blocked on this device',ios:'📱 On iPhone, add HomeLinq to your Home Screen first',unsupported:'This browser can\'t show notifications',checking:'Checking notifications…'}[st]||'';
+  var help={denied:'Allow notifications for HomeLinq in your phone or browser settings, then come back here.',ios:'In Safari tap Share → Add to Home Screen, open HomeLinq from there, then turn notifications on.'}[st]||'';
+  if(compact&&(st==='on'||st==='unsupported'||st==='checking'||!st))return '';
+  var btn=st==='off'?'<button class="btn btn-primary btn-sm" '+(b?'disabled':'')+' onclick="paPushOn()">'+(b?'…':'Turn on')+'</button>':
+    st==='on'?'<div class="flex gap-8"><button class="btn btn-secondary btn-sm" onclick="paPushTest()">Send a test</button><button class="btn btn-secondary btn-sm" '+(b?'disabled':'')+' onclick="paPushOff()">Turn off</button></div>':'';
+  return '<div class="'+(compact?'card mb-16':'')+'" style="'+(compact?'':'padding:0 0 12px;margin-bottom:8px;border-bottom:1px solid var(--border)')+'"><div class="flex-between" style="gap:10px;flex-wrap:wrap"><div style="min-width:0;flex:1"><div class="fw-700 text-sm">'+txt+'</div>'+(help?'<div class="text-sm text-muted">'+help+'</div>':'')+'</div>'+btn+'</div></div>';
 }
 // ---- customer "don't contact" ----
 function paDncCard(c){
@@ -11990,6 +12050,8 @@ function pgSettings(){
 var urlParams=new URLSearchParams(window.location.search);
 var isPWA=window.matchMedia('(display-mode:standalone)').matches||window.navigator.standalone===true;
 if(urlParams.get('view')==='jobsheet'){S.screen='jobsheet'}
+window._hlView=urlParams.get('view')||'';
+if('serviceWorker' in navigator){navigator.serviceWorker.addEventListener('message',function(e){if(e.data&&e.data.type==='hl-open'&&e.data.view==='today'&&currentUser&&S.role!=='customer'){go('today');paLoad(true)}})}
 
 // ===== SERVICE WORKER + INSTALL PROMPT =====
 var deferredInstallPrompt=null;

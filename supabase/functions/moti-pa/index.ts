@@ -3,12 +3,14 @@
 //   POST {action:"tick"} + header x-moti-pa-key  (Supabase cron, every 15 min): send approved/automatic tasks that are due,
 //        re-checking every safety rule at the moment of sending. Routines that prepare tasks are added in PA-2…PA-6.
 //   POST {action:"test_task"} (engineer's login): prepares a test email to the engineer themself, to try the approve flow.
+//   POST {action:"test_push"} (engineer's login): sends a test notification to each of their devices.
 //   GET  ?stop=<customer contact token>: customer opts out of messages from that engineer.
 // Safety: never chase paid/imported/cancelled invoices · quiet hours (UK time) · max per customer per day/week ·
 //         customer "don't contact" · opt-out line in every customer email · everything logged to moti_activity.
 // Secrets: RESEND_API_KEY
 // ============================================================
 import { createClient } from "npm:@supabase/supabase-js@2";
+import webpush from "npm:web-push@3.6.7";
 
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-moti-pa-key", "Access-Control-Allow-Methods": "GET, POST, OPTIONS" };
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
@@ -88,6 +90,56 @@ export async function safety(admin: any, t: any, set: any, now: { hhmm: string }
   return { send: true };
 }
 
+// ---- push notifications to the engineer's phone/computer ----
+// Uses the same push keys as the Moti widget (project secrets VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY) so one phone subscription serves both.
+let pushSource = "";
+async function pushInit(admin: any) {
+  if (pushSource) return pushSource !== "none";
+  let pub = Deno.env.get("VAPID_PUBLIC_KEY") || "", priv = Deno.env.get("VAPID_PRIVATE_KEY") || "";
+  pushSource = pub && priv ? "env" : "none";
+  if (!(pub && priv)) { const { data } = await admin.rpc("moti_pa_push_keys"); if (data && data.pub && data.priv) { pub = data.pub; priv = data.priv; pushSource = "db"; } }
+  if (pushSource === "none") return false;
+  webpush.setVapidDetails(Deno.env.get("VAPID_SUBJECT") || "mailto:hello@homelinq.co.uk", pub, priv);
+  pushPub = pub; return true;
+}
+let pushPub = "";
+export async function pushTo(admin: any, engineerId: string, msg: { title: string; body: string; url?: string; tag?: string }) {
+  const out = { sent: 0, gone: 0, failed: 0 };
+  if (!(await pushInit(admin))) return out;
+  const { data: subs } = await admin.from("push_subscriptions").select("id,subscription").eq("engineer_id", engineerId);
+  const payload = JSON.stringify({ title: msg.title, body: msg.body, url: msg.url || "app.html?view=today", tag: msg.tag || "moti-today", icon: "moti/icons/homelinq-icon-192.png" });
+  for (const s of (subs || [])) {
+    try {
+      await webpush.sendNotification(s.subscription, payload, { TTL: 6 * 3600, urgency: "normal" });
+      await admin.from("push_subscriptions").update({ updated_at: new Date().toISOString() }).eq("id", s.id); out.sent++;
+    } catch (e: any) {
+      const code = e && e.statusCode;
+      if (code === 404 || code === 410) { await admin.from("push_subscriptions").delete().eq("id", s.id); out.gone++; }   // device unsubscribed / app removed
+      else { console.error("push failed", code, String(e && e.body || e).slice(0, 200)); out.failed++; }
+    }
+  }
+  return out;
+}
+// Tell each engineer once about new things waiting for their OK (not during their quiet hours — it waits for the morning)
+async function notifyAwaiting(admin: any) {
+  const now = ukNow();
+  const { data: rows } = await admin.from("moti_tasks").select("id,engineer_id,title").eq("status", "awaiting").is("notified_at", null).limit(500);
+  const by: Record<string, any[]> = {};
+  for (const r of (rows || [])) (by[r.engineer_id] = by[r.engineer_id] || []).push(r);
+  let told = 0;
+  for (const eid of Object.keys(by)) {
+    const { data: set } = await admin.from("moti_settings").select("quiet_start,quiet_end").eq("engineer_id", eid).maybeSingle();
+    if (inQuiet(now.hhmm, (set && set.quiet_start) || DEFAULTS.quiet_start, (set && set.quiet_end) || DEFAULTS.quiet_end)) continue;
+    const list = by[eid], n = list.length;
+    const { count: total } = await admin.from("moti_tasks").select("id", { count: "exact", head: true }).eq("engineer_id", eid).eq("status", "awaiting");
+    const t = total || n;
+    await pushTo(admin, eid, { title: "Moti has " + t + " thing" + (t > 1 ? "s" : "") + " ready for your OK", body: n === 1 ? list[0].title : list[0].title + " and " + (n - 1) + " more", tag: "moti-today" });
+    await admin.from("moti_tasks").update({ notified_at: new Date().toISOString() }).in("id", list.map((x) => x.id));
+    told++;
+  }
+  return told;
+}
+
 async function sendDue(admin: any) {
   const nowIso = new Date().toISOString(), now = ukNow();
   const { data: due } = await admin.from("moti_tasks").select("*").eq("status", "scheduled").lte("send_after", nowIso).order("send_after").limit(40);
@@ -150,7 +202,9 @@ Deno.serve(async (req: Request) => {
       if (!RESEND) return json({ error: "RESEND_API_KEY missing" }, 500);
       const sent = await sendDue(admin);
       // PA-2…PA-6 routines will prepare tasks here
-      return json({ ok: true, at: ukNow(), ...sent });
+      const notified = await notifyAwaiting(admin);
+      await pushInit(admin);
+      return json({ ok: true, at: ukNow(), ...sent, notified, push: pushSource, push_key: pushPub.slice(0, 12) });
     }
 
     // Engineer actions (signed in)
@@ -167,6 +221,10 @@ Deno.serve(async (req: Request) => {
         reason: "You asked for a test", subject: "Moti test — your assistant is set up",
         body: "Hi " + first + ",\n\nThis is a test from Moti. When you approve things in the Today screen, they're sent like this.\n\nNothing was sent to any customer.", status: "awaiting" });
       return json(error ? { error: error.message } : { ok: true });
+    }
+    if (body.action === "test_push") {
+      const r = await pushTo(admin, ud.user.id, { title: "🔔 Moti notifications are on", body: "You'll get a nudge here when Moti has something ready for your OK.", tag: "moti-test" });
+      return json({ ok: true, ...r });
     }
     return json({ error: "Unknown action." }, 400);
   } catch (e) {

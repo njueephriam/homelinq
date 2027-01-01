@@ -5,7 +5,7 @@
    - Receives web-push notifications from Moti and shows them
      even when the app is closed.
    ============================================================ */
-var CACHE = "homelinq-moti-v39";
+var CACHE = "homelinq-moti-v40";
 
 self.addEventListener("install", function () {
   self.skipWaiting();
@@ -65,6 +65,15 @@ self.addEventListener("notificationclick", function (e) {
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(function (list) {
       for (var i = 0; i < list.length; i++) {
         if (list[i].url.indexOf(target) !== -1 && "focus" in list[i]) return list[i].focus();
+      }
+      /* HomeLinq Pro already open (any page of app.html): bring it forward and show Today */
+      if (target.indexOf("app.html") !== -1) {
+        for (var j = 0; j < list.length; j++) {
+          if (list[j].url.indexOf("app.html") !== -1 && "focus" in list[j]) {
+            list[j].postMessage({ type: "hl-open", view: (target.indexOf("view=today") !== -1 ? "today" : "") });
+            return list[j].focus();
+          }
+        }
       }
       if (self.clients.openWindow) return self.clients.openWindow(target);
     })
