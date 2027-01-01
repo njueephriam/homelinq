@@ -540,7 +540,7 @@ function loadUserProfile(role) {
       if(!S.engineer._onboarded && needsOnboarding()){
         go('onboarding');
       } else {
-        if(window._hlView==='today'){window._hlView='';go('today')}else go('dashboard');
+        if(window._hlView==='today'){window._hlView='';go('today')}else if(window._hlView==='tidy'){window._hlView='';go('tidy')}else go('dashboard');
       }
       loadEngineerData();
       loadStripeStatus();
@@ -7457,7 +7457,7 @@ function page(){
       default:return pgCustHome();
     }
   }
-  switch(S.screen){case'onboarding':return pgOnboarding();case'dashboard':return pgDash();case'jobsheet':return pgJobSheet();case'addJob':return pgAddJob();case'editJob':return pgEditJob();case'voiceLog':return pgVoice();case'cp12':return pgCP12();case'boilerLookup':return pgBoilerLookup();case'faultCodes':return pgFaultCodes();case'customers':return pgCustomers();case'addCustomer':return pgAddCustomer();case'customerDetail':return pgCustDetail();case'invoices':return pgInvoices();case'createInvoice':return pgCreateInvoice();case'invoiceDetail':return pgInvDetail();case'quotes':return pgEngQuotes();case'accounting':return pgAccounting();case'mileage':return pgMileage();case'taxDash':return pgTax();case'motiActivity':return pgMotiActivity();case'today':return pgToday();case'parts':return pgParts();case'reminders':return pgReminders();case'reviews':return pgReviews();case'messages':return pgMessages();case'settings':return pgSettings();default:return pgDash()}
+  switch(S.screen){case'onboarding':return pgOnboarding();case'dashboard':return pgDash();case'jobsheet':return pgJobSheet();case'addJob':return pgAddJob();case'editJob':return pgEditJob();case'voiceLog':return pgVoice();case'cp12':return pgCP12();case'boilerLookup':return pgBoilerLookup();case'faultCodes':return pgFaultCodes();case'customers':return pgCustomers();case'addCustomer':return pgAddCustomer();case'customerDetail':return pgCustDetail();case'invoices':return pgInvoices();case'createInvoice':return pgCreateInvoice();case'invoiceDetail':return pgInvDetail();case'quotes':return pgEngQuotes();case'accounting':return pgAccounting();case'mileage':return pgMileage();case'taxDash':return pgTax();case'motiActivity':return pgMotiActivity();case'today':return pgToday();case'tidy':return pgTidy();case'parts':return pgParts();case'reminders':return pgReminders();case'reviews':return pgReviews();case'messages':return pgMessages();case'settings':return pgSettings();default:return pgDash()}
 }
 
 function pgLogin(){
@@ -7498,7 +7498,7 @@ function sidebar(){
   var workItems='<button class="nav-item'+(S.screen==='today'?' active':'')+'" onclick="go(\'today\')" style="position:relative"><span class="nav-icon">📥</span>Today'+(paN?'<span style="margin-left:auto;background:var(--primary);color:#fff;border-radius:50%;width:20px;height:20px;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800">'+paN+'</span>':'')+'</button>'+ni('📊','Dashboard','dashboard')+ni('📋','Job Sheet','jobsheet')+ni('🎙️','Voice Log Job','voiceLog')+ni('📜','Certificates','cp12')+ni('📖','Boiler Passport','boilerLookup')+ni('👥','Customers','customers')+ni('📄','Invoices','invoices')+ni('🔩','Parts & prices','parts')+
     '<button class="nav-item'+(S.screen==='quotes'?' active':'')+'" onclick="go(\'quotes\')" style="position:relative"><span class="nav-icon">📋</span>Quotes'+(qBadge?'<span style="margin-left:auto;background:var(--warning);color:#fff;border-radius:50%;width:20px;height:20px;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800">'+qBadge+'</span>':'')+'</button>'+
     '<button class="nav-item'+(S.screen==='messages'?' active':'')+'" onclick="go(\'messages\')" style="position:relative"><span class="nav-icon">💬</span>Messages'+(mBadge?'<span class="msg-unread-count" style="margin-left:auto">'+mBadge+'</span>':'')+'</button>';
-  var accItems=ni('💰','Accounting','accounting')+ni('🚗','Mileage','mileage')+ni('🏛️','Tax Dashboard','taxDash');
+  var accItems=ni('💰','Accounting','accounting')+ni('🚗','Mileage','mileage')+ni('🏛️','Tax Dashboard','taxDash')+ni('🧹','Tidy up','tidy');
   var autoItems=ni('🔔','Reminders','reminders')+ni('⭐','Reviews','reviews');
   var workBadge=(qBadge+mBadge+paN)||0;
   return '<div class="sidebar"><div class="sidebar-brand"><div class="sidebar-logo">H</div><div><div class="sidebar-title">HomeLinq</div><div class="sidebar-sub">Pro Platform</div></div></div>'+
@@ -7542,6 +7542,204 @@ function whatsNewCard(){
   return '<div class="card mb-16" style="border-color:rgba(13,148,136,.35);background:var(--primary-light)"><div class="flex-between" style="gap:10px;align-items:flex-start"><div><div class="fw-800" style="color:var(--primary-dark)">📣 What\'s new</div><div class="text-sm fw-700 mt-8">'+esc(w.subject)+'</div></div><button class="btn btn-secondary btn-sm" onclick="whatsNewDismiss()">Got it</button></div>'+
     '<details class="mt-8"><summary class="text-sm" style="cursor:pointer;color:var(--primary-dark)">Read it</summary><div class="text-sm mt-8">'+_wnRender(w.body)+'</div></details></div>';
 }
+
+// ===== T2: 🧹 Tidy up — possible duplicates side by side, mark / unmark, PDF + spreadsheet =====
+var tidy={kind:'invoices',filters:{},data:null,loading:false,err:'',pick:{},busy:'',shown:30,view:'groups',marked:null,markedLoading:false};
+var TIDY_FIELDS={
+  invoices:[['number','Invoice'],['original_number','Old system no.'],['customer','Customer'],['date','Date'],['total','Total'],['status','Status'],['paid_date','Paid on'],['description','Description'],['address','Property'],['postcode','Postcode'],['imported','Imported'],['dup_status','Label']],
+  jobs:[['number','Job'],['customer','Customer'],['date','Date'],['time','Time'],['status','Status'],['price','Price'],['description','Description'],['address','Address'],['postcode','Postcode'],['dup_status','Label']],
+  customers:[['name','Name'],['email','Email'],['phone','Phone'],['address','Address'],['postcode','Postcode'],['invoices','Invoices'],['jobs','Jobs']]
+};
+var TIDY_LABEL={possible:'⚠️ Possible duplicate',duplicate:'🔁 Duplicate',not_duplicate:'✅ Not a duplicate'};
+function _tdVal(m,f){
+  var v=m[f];if(v===null||v===undefined||v==='')return '';
+  if(f==='total'||f==='price')return '£'+Number(v).toFixed(2);
+  if(f==='date'||f==='paid_date'){var s=String(v).substring(0,10);var p=s.split('-');return p.length===3?p[2]+'/'+p[1]+'/'+p[0]:s}
+  if(f==='imported')return v?'Yes':'';
+  if(f==='dup_status')return TIDY_LABEL[v]||v;
+  if(f==='status')return String(v).charAt(0).toUpperCase()+String(v).substring(1);
+  return String(v);
+}
+function _tdNorm(v){return String(v||'').toLowerCase().replace(/[^a-z0-9£.]/g,'')}
+function _tdDiffers(g,f){var seen=null,diff=false;(g.members||[]).forEach(function(m){var n=_tdNorm(_tdVal(m,f));if(seen===null)seen=n;else if(n!==seen)diff=true});return diff}
+function _tdFilters(){var f={};var src=tidy.filters||{};['customer','postcode','from','to'].forEach(function(k){if(src[k])f[k]=src[k]});if(src.include_reviewed)f.include_reviewed=true;return f}
+function tidyLoad(force){
+  if(!currentUser||!sb)return;if(tidy.data&&!force)return;
+  var f=_tdFilters(),key=tidy.kind+'|'+JSON.stringify(f);
+  if(tidy.loading&&tidy.loadKey===key&&!force)return;      // same check already running
+  tidy.loading=true;tidy.err='';tidy.loadKey=key;var seq=tidy.seq=(tidy.seq||0)+1;
+  sb.rpc('find_duplicates',{p_kind:tidy.kind,p_filters:f}).then(function(r){
+    if(seq!==tidy.seq)return;                                // a newer check replaced this one
+    tidy.loading=false;
+    if(r.error){tidy.err='Couldn\'t check for duplicates — '+r.error.message;tidy.data={groups:[],summary:{}}}else tidy.data=r.data||{groups:[],summary:{}};
+    if(S.screen==='tidy')render();
+  });
+}
+function tidyMarkedLoad(){
+  if(tidy.markedLoading||tidy.kind==='customers')return;tidy.markedLoading=true;
+  sb.rpc('search_records',{p:{kind:tidy.kind,dup_status:'duplicate',limit:100}}).then(function(r){
+    tidy.markedLoading=false;tidy.marked=r.error?[]:((r.data&&r.data[tidy.kind]&&r.data[tidy.kind].rows)||[]);if(S.screen==='tidy')render();
+  });
+}
+function tidyKind(k){tidy.kind=k;tidy.data=null;tidy.pick={};tidy.shown=30;tidy.marked=null;tidy.view='groups';render()}
+function tidyView(v){tidy.view=v;if(v==='marked')tidy.marked=null;render()}
+function tidyFilter(){
+  var g=function(id){var e=document.getElementById('td-'+id);return e?String(e.value||'').trim():''};
+  var rv=document.getElementById('td-rev');
+  tidy.filters={customer:g('cust'),postcode:g('pc'),from:g('from'),to:g('to'),include_reviewed:!!(rv&&rv.checked)};
+  tidy.data=null;tidy.pick={};tidy.shown=30;render();
+}
+function tidyClear(){tidy.filters={};tidy.data=null;tidy.pick={};tidy.shown=30;render()}
+function tidyPick(gi,id){tidy.pick[gi]=id;render()}
+function _tdGroup(gi){return tidy.data&&tidy.data.groups?tidy.data.groups[gi]:null}
+// what leaves the books if everything but the original is marked
+function _tdEffect(g,origId){
+  var paid=0,owed=0,np=0,no=0;(g.members||[]).forEach(function(m){if(m.id===origId||m.dup_status==='duplicate')return;var t=Number(m.total||m.price||0);if(m.status==='paid'){paid+=t;np++}else if(m.status==='unpaid'||m.status==='overdue'){owed+=t;no++}});
+  return {paid:paid,owed:owed,np:np,no:no};
+}
+function tidyMark(gi,status){
+  var g=_tdGroup(gi);if(!g||tidy.busy)return;
+  var orig=tidy.pick[gi]||null,ids=[];
+  if(status==='duplicate'){
+    if(!orig){toast('error','Tap “This is the original” on the one that stays first');return}
+    (g.members||[]).forEach(function(m){if(m.id!==orig&&m.dup_status!=='duplicate')ids.push(m.id)});
+  } else (g.members||[]).forEach(function(m){ids.push(m.id)});
+  if(!ids.length){toast('error','Nothing to mark in this group');return}
+  tidy.busy='g'+gi;render();
+  sb.rpc('dup_mark',{p_kind:tidy.kind,p_ids:ids,p_status:status,p_original:status==='duplicate'?orig:null,p_via:'app'}).then(function(r){
+    tidy.busy='';
+    if(r.error){toast('error',String(r.error.message||'').replace(/^.*?: /,''));render();return}
+    toast('success',r.data&&r.data.summary?r.data.summary:'Saved');
+    tidy.data=null;tidy.pick={};tidy.marked=null;
+    if(typeof loadEngineerData==='function')loadEngineerData();   // lists and totals pick up the change
+    render();
+  });
+}
+function tidyUnmark(id){
+  if(tidy.busy)return;tidy.busy='u'+id;render();
+  sb.rpc('dup_mark',{p_kind:tidy.kind,p_ids:[id],p_status:'clear',p_original:null,p_via:'app'}).then(function(r){
+    tidy.busy='';if(r.error){toast('error',String(r.error.message||'').replace(/^.*?: /,''));render();return}
+    toast('success','Label removed — it counts in your books again');tidy.marked=null;tidy.data=null;
+    if(typeof loadEngineerData==='function')loadEngineerData();render();
+  });
+}
+function _tdGroupCard(g,gi){
+  var flds=TIDY_FIELDS[tidy.kind]||[],mem=g.members||[],canMark=tidy.kind!=='customers',orig=tidy.pick[gi]||'';
+  var lvl=g.level==='very_likely'?'<span style="background:var(--danger-light,#FEE2E2);color:#991B1B;border-radius:10px;padding:2px 8px;font-size:11px;font-weight:700">Very likely</span>':'<span style="background:var(--warning-light);color:#92400E;border-radius:10px;padding:2px 8px;font-size:11px;font-weight:700">Worth a look</span>';
+  var h='<div class="card mb-16"><div class="flex-between mb-8" style="gap:8px;flex-wrap:wrap"><div><span class="fw-800">Group '+(gi+1)+'</span> '+lvl+'<div class="text-sm text-muted">'+esc(g.reason||'')+'</div></div>'+
+    '<div class="text-sm text-muted">'+mem.length+' records</div></div>';
+  h+='<div class="table-wrap"><table style="min-width:'+(160+mem.length*170)+'px"><thead><tr><th style="width:130px"></th>'+mem.map(function(m){
+      var isO=orig===m.id,locked=m.dup_status==='duplicate';
+      return '<th style="vertical-align:top'+(isO?';background:var(--primary-light)':'')+'">'+(canMark&&!locked?'<button class="btn btn-sm '+(isO?'btn-primary':'btn-secondary')+'" style="font-size:11px;padding:4px 8px" onclick="tidyPick('+gi+',\''+m.id+'\')">'+(isO?'✓ Original':'This is the original')+'</button>':(locked?'<span class="text-sm">🔁 Already marked</span>':''))+'</th>';
+    }).join('')+'</tr></thead><tbody>';
+  flds.forEach(function(f){
+    var diff=_tdDiffers(g,f[0]);
+    h+='<tr><td class="text-sm fw-700">'+f[1]+'</td>'+mem.map(function(m){var v=_tdVal(m,f[0]);
+      return '<td class="text-sm" style="'+(diff?'background:#FEF3C7;font-weight:700;color:#0F172A':'color:var(--text-muted)')+(orig===m.id?';box-shadow:inset 0 0 0 2px var(--primary)':'')+'">'+(v?esc(v):'<span class="text-muted">—</span>')+'</td>'}).join('')+'</tr>';
+  });
+  h+='</tbody></table></div><div class="text-muted" style="font-size:11px;margin-top:4px">Highlighted rows are where the records differ.</div>';
+  if(canMark){
+    var busy=tidy.busy==='g'+gi,eff=orig?_tdEffect(g,orig):null;
+    h+='<div class="flex-between mt-8" style="gap:8px;flex-wrap:wrap;align-items:center"><div class="text-sm">'+
+      (eff?('Marking the others leaves '+(eff.np?'<strong>£'+eff.paid.toFixed(2)+'</strong> of income ('+eff.np+' paid)':'')+(eff.np&&eff.no?' and ':'')+(eff.no?'<strong>£'+eff.owed.toFixed(2)+'</strong> owed ('+eff.no+' unpaid)':'')+(!eff.np&&!eff.no?'nothing extra':'')+' out of your books.'):'<span class="text-muted">Pick the original to see what changes.</span>')+'</div>'+
+      '<div class="flex gap-8" style="flex-wrap:wrap"><button class="btn btn-primary btn-sm" '+(busy||!orig?'disabled':'')+' onclick="tidyMark('+gi+',\'duplicate\')">'+(busy?'…':'🔁 Mark the others as duplicates')+'</button>'+
+      '<button class="btn btn-secondary btn-sm" '+(busy?'disabled':'')+' onclick="tidyMark('+gi+',\'not_duplicate\')">✅ Not duplicates</button>'+
+      '<button class="btn btn-secondary btn-sm" '+(busy?'disabled':'')+' onclick="tidyMark('+gi+',\'possible\')">⚠️ Check later</button></div></div>';
+  } else h+='<div class="text-sm text-muted mt-8">Merging look-alike customers comes in a later update — for now this shows them so you know.</div>';
+  return h+'</div>';
+}
+function _tdMarkedList(){
+  if(tidy.marked===null){tidyMarkedLoad();return '<div class="card"><div class="text-sm text-muted">Loading…</div></div>'}
+  if(!tidy.marked.length)return '<div class="card"><div class="text-sm text-muted">Nothing is marked as a duplicate.</div></div>';
+  return '<div class="card"><div class="text-sm text-muted mb-8">These stay in HomeLinq but are left out of your books, tax, VAT and chasing. Remove the label if one was marked by mistake.</div><div class="table-wrap"><table><thead><tr><th>'+(tidy.kind==='jobs'?'Job':'Invoice')+'</th><th>Customer</th><th>Date</th><th>'+(tidy.kind==='jobs'?'Address':'Total')+'</th><th></th></tr></thead><tbody>'+
+    tidy.marked.map(function(m){return '<tr><td class="fw-700">'+esc(m.number||'')+'</td><td>'+esc(m.customer||'')+'</td><td class="text-sm">'+_tdVal(m,'date')+'</td><td>'+(tidy.kind==='jobs'?esc(m.address||''):_tdVal(m,'total'))+'</td><td><button class="btn btn-secondary btn-sm" '+(tidy.busy==='u'+m.id?'disabled':'')+' onclick="tidyUnmark(\''+m.id+'\')">Remove label</button></td></tr>'}).join('')+'</tbody></table></div></div>';
+}
+function pgTidy(){
+  var f=tidy.filters||{},tab=function(k,l){return '<button class="btn '+(tidy.kind===k?'btn-primary':'btn-secondary')+' btn-sm" onclick="tidyKind(\''+k+'\')">'+l+'</button>'};
+  var h='<div class="main-header"><div class="flex-between" style="flex-wrap:wrap;gap:10px"><div><h1>🧹 Tidy up</h1><p>Look-alike records side by side. You decide which is the original — duplicates stay in HomeLinq but are left out of your books. Nothing is ever deleted.</p></div>'+
+    '<div class="flex gap-8" style="flex-wrap:wrap"><button class="btn btn-secondary btn-sm" onclick="tidyDownload(\'pdf\')">⬇️ Report (PDF)</button><button class="btn btn-secondary btn-sm" onclick="tidyDownload(\'csv\')">⬇️ Spreadsheet (CSV)</button></div></div></div>';
+  h+='<div class="flex gap-8 mb-16" style="flex-wrap:wrap">'+tab('invoices','Invoices')+tab('jobs','Jobs')+tab('customers','Customers')+
+    (tidy.kind!=='customers'?'<span style="width:12px"></span><button class="btn '+(tidy.view==='groups'?'btn-primary':'btn-secondary')+' btn-sm" onclick="tidyView(\'groups\')">Possible duplicates</button><button class="btn '+(tidy.view==='marked'?'btn-primary':'btn-secondary')+' btn-sm" onclick="tidyView(\'marked\')">🔁 Marked</button>':'')+'</div>';
+  if(tidy.view==='marked'&&tidy.kind!=='customers')return h+_tdMarkedList();
+  h+='<div class="card mb-16"><div class="flex gap-8" style="flex-wrap:wrap;align-items:flex-end">'+
+    '<div><label class="label">Customer</label><input class="input" id="td-cust" value="'+escAttr(f.customer||'')+'" placeholder="Name"></div>'+
+    '<div><label class="label">Postcode</label><input class="input" id="td-pc" style="width:110px" value="'+escAttr(f.postcode||'')+'" placeholder="e.g. M16"></div>'+
+    '<div><label class="label">From</label><input class="input" type="date" id="td-from" value="'+escAttr(f.from||'')+'"></div>'+
+    '<div><label class="label">To</label><input class="input" type="date" id="td-to" value="'+escAttr(f.to||'')+'"></div>'+
+    '<label class="text-sm" style="display:flex;gap:6px;align-items:center;padding-bottom:8px"><input type="checkbox" id="td-rev" '+(f.include_reviewed?'checked':'')+'> Include ones already decided</label>'+
+    '<button class="btn btn-primary btn-sm" onclick="tidyFilter()">Check</button>'+(f.customer||f.postcode||f.from||f.to||f.include_reviewed?'<button class="btn btn-secondary btn-sm" onclick="tidyClear()">Clear</button>':'')+'</div></div>';
+  tidyLoad();
+  if(tidy.loading||!tidy.data)return h+'<div class="card"><div class="text-sm text-muted">Checking for look-alikes…</div></div>';
+  if(tidy.err)h+='<div class="card mb-16"><div class="text-sm" style="color:var(--danger)">'+esc(tidy.err)+'</div></div>';
+  var sm=tidy.data.summary||{},gs=tidy.data.groups||[];
+  h+='<div class="stats-grid" style="grid-template-columns:repeat(3,1fr)"><div class="card stat-card"><div class="stat-label">Very likely</div><div class="stat-value" style="color:'+(sm.very_likely?'var(--danger)':'inherit')+'">'+(sm.very_likely||0)+'</div></div>'+
+    '<div class="card stat-card"><div class="stat-label">Worth a look</div><div class="stat-value">'+(sm.check||0)+'</div></div>'+
+    '<div class="card stat-card"><div class="stat-label">'+(tidy.kind==='customers'?'Pairs':'Records involved')+'</div><div class="stat-value">'+(tidy.kind==='invoices'?(sm.invoices||0):(sm.groups||0))+'</div></div></div>';
+  if(!gs.length)return h+'<div class="card"><div class="text-sm">✨ No possible duplicates'+(f.customer||f.postcode||f.from||f.to?' for this search':'')+'.</div></div>';
+  gs.slice(0,tidy.shown).forEach(function(g,gi){h+=_tdGroupCard(g,gi)});
+  if(gs.length>tidy.shown)h+='<div style="text-align:center"><button class="btn btn-secondary" onclick="tidy.shown+=30;render()">Show more ('+(gs.length-tidy.shown)+' left)</button></div>';
+  return h;
+}
+// ---- downloads ----
+function _tdFetchAll(kind,filters){return sb.rpc('find_duplicates',{p_kind:kind,p_filters:filters||{}}).then(function(r){if(r.error)throw new Error(r.error.message);return r.data||{groups:[]}})}
+function tidyDownload(fmt,kind,filters){
+  kind=kind||tidy.kind;filters=filters||_tdFilters();
+  toast('success','Preparing your '+(fmt==='pdf'?'report':'spreadsheet')+'…');
+  _tdFetchAll(kind,filters).then(function(d){if(fmt==='pdf')_tdPdf(kind,filters,d);else _tdCsv(kind,d)}).catch(function(e){toast('error','Couldn\'t build the download — '+(e&&e.message?e.message:'try again'))});
+}
+function _tdCsv(kind,d){
+  var flds=TIDY_FIELDS[kind]||[],rows=[];
+  (d.groups||[]).forEach(function(g,gi){
+    var byId={};(g.members||[]).forEach(function(m){byId[m.id]=m});
+    (g.members||[]).forEach(function(m){
+      var r={Group:gi+1,Likelihood:g.level==='very_likely'?'Very likely':'Worth a look',Reason:g.reason};
+      flds.forEach(function(f){r[f[1]]=_tdVal(m,f[0])});
+      if(kind!=='customers')r['Duplicate of']=m.dup_of&&byId[m.dup_of]?byId[m.dup_of].number:(m.dup_of?'(another record)':'');
+      r['Your decision']='';rows.push(r);
+    });
+  });
+  if(!rows.length){toast('success','No possible duplicates to download');return}
+  _bkSave(new Blob([Papa.unparse(rows)],{type:'text/csv;charset=utf-8;'}),'HomeLinq-possible-duplicates_'+kind+'_'+localDateKey(new Date())+'.csv');
+  toast('success',rows.length+' rows downloaded');
+}
+function _tdPdf(kind,filters,d){
+  if(typeof window.jspdf==='undefined'){toast('error','PDF library still loading — try again in a moment');return}
+  var doc=new window.jspdf.jsPDF({unit:'mm',format:'a4',orientation:'landscape'}),flds=TIDY_FIELDS[kind]||[],gs=d.groups||[],sm=d.summary||{};
+  var who=(S.engineer&&(S.engineer.business||S.engineer.name))||'';
+  doc.setFontSize(16);doc.text('Possible duplicate '+kind,14,16);
+  doc.setFontSize(9);doc.setTextColor(100);
+  var fl=[];if(filters.customer)fl.push('customer "'+filters.customer+'"');if(filters.postcode)fl.push('postcode '+filters.postcode);if(filters.from)fl.push('from '+filters.from);if(filters.to)fl.push('to '+filters.to);
+  doc.text((who?who+' · ':'')+'Made '+new Date().toLocaleDateString('en-GB')+' with HomeLinq Pro'+(fl.length?' · '+fl.join(', '):''),14,22);
+  doc.text((sm.very_likely||0)+' very likely · '+(sm.check||0)+' worth a look. Highlighted rows are where the records differ. Tick which one is the original.',14,27);
+  doc.setTextColor(0);
+  if(!gs.length){doc.text('No possible duplicates found.',14,38);doc.save('HomeLinq-possible-duplicates_'+kind+'.pdf');return}
+  var y=33;
+  gs.forEach(function(g,gi){
+    var mem=g.members||[];
+    for(var s=0;s<mem.length;s+=5){           // at most 5 records across a page
+      var part=mem.slice(s,s+5);
+      if(y>170){doc.addPage();y=15}
+      doc.setFontSize(10);doc.setFont(undefined,'bold');doc.text('Group '+(gi+1)+' · '+(g.level==='very_likely'?'Very likely':'Worth a look')+(s?' (continued)':''),14,y);
+      doc.setFont(undefined,'normal');doc.setFontSize(8);doc.text(String(g.reason||''),14,y+4);
+      var body=flds.map(function(f){return [f[1]].concat(part.map(function(m){return _tdVal(m,f[0])}))});
+      var diffRows={};flds.forEach(function(f,fi){if(_tdDiffers({members:part},f[0]))diffRows[fi]=true});
+      if(kind!=='customers')body.push(['Your decision'].concat(part.map(function(){return '[ ] Original   [ ] Duplicate'})));
+      doc.autoTable({startY:y+6,head:[[''].concat(part.map(function(m,mi){return 'Record '+(s+mi+1)}))],body:body,theme:'grid',
+        styles:{fontSize:7.5,cellPadding:1.5,overflow:'linebreak'},headStyles:{fillColor:[13,148,136]},columnStyles:{0:{fontStyle:'bold',cellWidth:30}},
+        didParseCell:function(c){if(c.section==='body'&&c.column.index>0&&diffRows[c.row.index]){c.cell.styles.fillColor=[254,243,199];c.cell.styles.fontStyle='bold'}},
+        margin:{left:14,right:14}});
+      y=doc.lastAutoTable.finalY+8;
+    }
+  });
+  doc.save('HomeLinq-possible-duplicates_'+kind+'_'+localDateKey(new Date())+'.pdf');
+  toast('success','Report downloaded');
+}
+// ---- called from the Moti chat card ----
+window.motiOpenTidy=function(card){
+  card=card||{};tidy.kind=['invoices','jobs','customers'].indexOf(card.kind)!==-1?card.kind:'invoices';
+  tidy.filters=card.filters||{};tidy.data=null;tidy.pick={};tidy.shown=30;tidy.view='groups';tidy.marked=null;go('tidy');
+};
+window.motiTidyDownload=function(card,fmt){card=card||{};tidyDownload(fmt==='csv'?'csv':'pdf',['invoices','jobs','customers'].indexOf(card.kind)!==-1?card.kind:'invoices',card.filters||{})};
 
 // ===== PA-1: Moti PA — 📥 Today (Moti's to-do list), approve / edit / skip / cancel, Moti settings =====
 var pa={tasks:null,loading:false,loaded:false,err:'',editing:'',busy:'',set:null,setLoaded:false};
@@ -9228,7 +9426,7 @@ function pgInvoices(){
   var totalPaid=paid.reduce(function(s,i){return s+(i.amt+i.vat)},0);
   var overdue=unpaid.filter(function(i){return calcInvAge(i.date)>30}).length;
   var filtered=S.invFilter==='all'?invoices:S.invFilter==='paid'?paid:unpaid;
-  return '<div class="main-header"><div class="flex-between"><div><h1>Invoices</h1><p>'+invoices.length+' total — '+unpaid.length+' awaiting payment'+(overdue?' · '+overdue+' overdue':'')+(dupInvoices.length?' · 🔁 '+dupInvoices.length+' marked as duplicate'+(dupInvoices.length>1?'s':'')+' (not counted — ask Moti to show them)':'')+'</p></div><div class="flex gap-8"><button class="btn btn-primary" onclick="go(\'createInvoice\')">+ Create Invoice</button></div></div></div>'+
+  return '<div class="main-header"><div class="flex-between"><div><h1>Invoices</h1><p>'+invoices.length+' total — '+unpaid.length+' awaiting payment'+(overdue?' · '+overdue+' overdue':'')+(dupInvoices.length?' · <a href="#" onclick="event.preventDefault();tidy.kind=\'invoices\';tidy.view=\'marked\';tidy.marked=null;go(\'tidy\')" style="color:var(--primary)">🔁 '+dupInvoices.length+' marked as duplicate'+(dupInvoices.length>1?'s':'')+'</a> (not counted)':'')+'</p></div><div class="flex gap-8"><button class="btn btn-secondary" onclick="tidy.kind=\'invoices\';tidy.view=\'groups\';tidy.data=null;go(\'tidy\')">🧹 Check for duplicates</button><button class="btn btn-primary" onclick="go(\'createInvoice\')">+ Create Invoice</button></div></div></div>'+
     '<div class="stats-grid" style="grid-template-columns:repeat(4,1fr)">'+
     '<div class="card stat-card"><div class="stat-label">Outstanding</div><div class="stat-value" style="color:var(--warning)">£'+totalOwed.toFixed(0)+'</div><div class="stat-change">'+unpaid.length+' invoice'+(unpaid.length!==1?'s':'')+'</div></div>'+
     '<div class="card stat-card"><div class="stat-label">Collected</div><div class="stat-value" style="color:var(--success)">£'+totalPaid.toFixed(0)+'</div><div class="stat-change">'+paid.length+' paid</div></div>'+
@@ -9246,7 +9444,7 @@ function pgInvoices(){
       var statusBadge=status==='paid'?'<span class="payment-badge paid">✓ Paid</span>':status==='overdue'?'<span class="payment-badge overdue">⚠ '+age+'d overdue</span>':age>7?'<span class="payment-badge unpaid">'+age+'d ago</span>':'<span class="payment-badge unpaid">Pending</span>';
       var payInfo=i.st==='paid'?(paymentMethods[i.paidMethod]?paymentMethods[i.paidMethod].icon+' '+paymentMethods[i.paidMethod].label:'—'):'<span class="text-muted">—</span>';
       var actions=i.st==='unpaid'?'<button class="btn btn-sm btn-success" onclick="event.stopPropagation();markInvPaid(\''+i.id+'\',\'manual\')" style="padding:4px 8px;font-size:11px">✓ Paid</button>'+(i.imported?'<span class="text-muted" style="font-size:11px;margin-left:4px" title="Imported from your old system — never chased">📥 Imported</span>':'<button class="btn btn-sm btn-secondary" onclick="event.stopPropagation();sendChase(\''+i.id+'\')" style="padding:4px 8px;font-size:11px">📧 Chase</button>')+'':'<span class="text-sm text-muted">'+i.paidDate+'</span>';
-      return '<tr onclick="go(\'invoiceDetail\',{iid:\''+i.id+'\'})"><td class="fw-700">'+i.id+'</td><td>'+i.cust+'</td><td class="text-muted" style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+i.desc+'</td><td class="text-sm">'+i.date+'</td><td class="fw-700">£'+(i.amt+i.vat).toFixed(0)+'</td><td>'+statusBadge+'</td><td class="text-sm">'+payInfo+'</td><td>'+actions+'</td></tr>';
+      return '<tr onclick="go(\'invoiceDetail\',{iid:\''+i.id+'\'})"><td class="fw-700">'+i.id+(i.dupStatus==='possible'?' <span title="Possible duplicate — check it in Tidy up" style="font-size:11px">⚠️</span>':'')+'</td><td>'+i.cust+'</td><td class="text-muted" style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+i.desc+'</td><td class="text-sm">'+i.date+'</td><td class="fw-700">£'+(i.amt+i.vat).toFixed(0)+'</td><td>'+statusBadge+'</td><td class="text-sm">'+payInfo+'</td><td>'+actions+'</td></tr>';
     }).join('')+'</tbody></table></div></div>'+
     (unpaid.length?'<div class="card mt-24" style="background:var(--primary-light);border-color:rgba(13,148,136,.2)"><div style="display:flex;align-items:center;gap:14px"><div style="font-size:28px">🤖</div><div><div class="fw-700" style="color:var(--primary-dark)">Payment reminders</div><div class="text-sm" style="color:var(--primary-dark);margin-top:4px">Tap 📧 Chase to send a polite reminder — the suggested steps are 7, 14 and 30 days. Automatic chasing (with your approval) is coming with Moti. When a customer pays, tap ✓ Paid. Imported invoices are never chased.</div></div></div></div>':'');
 }

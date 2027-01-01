@@ -150,6 +150,26 @@
     bodyEl.scrollTop = bodyEl.scrollHeight;
   }
 
+  /* Duplicates found by Moti: counts + open side by side / download (the app provides motiOpenTidy / motiTidyDownload) */
+  function addDupCard(c) {
+    if (userRole === "customer" || !c) { return; }
+    var sm = c.summary || {}, vl = sm.very_likely || 0, ck = sm.check || 0, what = c.kind === "jobs" ? "jobs" : (c.kind === "customers" ? "customers" : "invoices");
+    var card = document.createElement("div");
+    card.className = "mtw-imp";
+    var inApp = typeof window.motiOpenTidy === "function";
+    card.innerHTML = '<div class="mtw-cl">&#129529; Possible duplicate ' + what + '</div>' +
+      '<div>' + (vl || ck ? ('<strong>' + vl + '</strong> very likely &middot; <strong>' + ck + '</strong> worth a look') : 'No possible duplicates found') + '</div>' +
+      (vl || ck ? (inApp ? '<button type="button" class="mtw-pick mtw-dopen">Open side by side</button><button type="button" class="mtw-sec mtw-dpdf">&#11015; PDF</button><button type="button" class="mtw-sec mtw-dcsv">&#11015; Spreadsheet</button>'
+                        : '<a class="mtw-pick" style="display:inline-block;text-decoration:none" href="app.html?view=tidy">Open in HomeLinq Pro</a>') : '');
+    if (inApp && (vl || ck)) {
+      card.querySelector(".mtw-dopen").addEventListener("click", function () { close(); window.motiOpenTidy(c); });
+      card.querySelector(".mtw-dpdf").addEventListener("click", function () { window.motiTidyDownload(c, "pdf"); });
+      card.querySelector(".mtw-dcsv").addEventListener("click", function () { window.motiTidyDownload(c, "csv"); });
+    }
+    bodyEl.appendChild(card);
+    bodyEl.scrollTop = bodyEl.scrollHeight;
+  }
+
   function build() {
     fab = document.createElement("button");
     fab.className = "mtw-fab";
@@ -462,6 +482,7 @@
     convo.push({ role: "user", content: userText });
     if (reply) { addMsg(reply, "bot"); convo.push({ role: "assistant", content: reply }); }
     if (d.open_import || (userRole === "engineer" && !isPhoto && IMPORT_INTENT.test(userText))) { addImportCard(); }
+    if (d.dup_card) { addDupCard(d.dup_card); }
     if (d.proposals && d.proposals.length) { addChecklist(d.proposals, token, isPhoto); }
     else if (d.proposal) { addChecklist([d.proposal], token, isPhoto); }
     else { renderChips(); }
