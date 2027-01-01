@@ -11406,7 +11406,7 @@ function _wizApplyLayout(f){
   if(!f.amountChosen)f.amountMode=_wizDetectAmountMode(f);
   var key=f.layout+'|'+f.amountMode+'|'+JSON.stringify(f.mapping);
   if(key===f._layoutKey)return;
-  f._layoutKey=key;f.rowSel=null;
+  f._layoutKey=key;f.rowSel=null;f.nearOk=null;
   f.rows=f.layout==='lines'?_wizGroupRows(f):f.rawRows;
 }
 function wizSetLayout(fid,layout){var f=_wizFile(fid);if(!f)return;f.layout=layout;f.layoutChosen=true;_wizValidateAll();render()}
@@ -11464,8 +11464,8 @@ function _wizMoneyCard(f){
 function _wizInvMeta(row,orig){var m={imported:true,originalNumber:row.__origNum||orig};if(row.__src)m.sourceRows=row.__src;if(row.__lines)m.lines=row.__lines.length;if(row.__twice)m.lineTwice=row.__twice;if(row.__reused)m.numberReused=true;return m}
 function _wizDescKey(t){return String(t||'').toLowerCase().replace(/[^a-z0-9]/g,'')}
 function _wizHouseKey(a){var m=/(\d+[a-z]?)/i.exec(String(a||''));return m?m[1].toLowerCase():''}
-function _wizNearAdd(map,key,pc){(map[key]=map[key]||[]).push(pc||'')}
-function _wizNearHit(map,key,pc){var a=map&&map[key];if(!a)return false;for(var i=0;i<a.length;i++){if(!pc||!a[i]||a[i]===pc)return true}return false}
+function _wizNearAdd(map,key,pc,ref){(map[key]=map[key]||[]).push({pc:pc||'',ref:ref||null})}
+function _wizNearHit(map,key,pc){var a=map&&map[key];if(!a)return false;for(var i=0;i<a.length;i++){if(!pc||!a[i].pc||a[i].pc===pc)return a[i].ref||true}return false}
 function _wizLoadExisting(cb){
   var ex={keys:{customers:{},jobs:{},invoices:{},certificates:{},expenses:{}},cust:{},names:{},near:{invoices:{},jobs:{}},inv:{},invById:{}};
   var jobs=[['engineer_customers','id,full_name,email,phone,address,postcode',function(rows){rows.forEach(function(c){
@@ -11473,12 +11473,13 @@ function _wizLoadExisting(cb){
       var nk=_wizNameKey(c.full_name);if(nk){ex.keys.customers['np:'+nk+'|'+_impStr(c.postcode).replace(/\s/g,'').toLowerCase()]=c.id;ex.names[nk]=c.full_name;
         if(!_impStr(c.email)&&!_impStr(c.phone)&&!_impStr(c.postcode))ex.keys.customers['n0:'+nk]=c.id}})}],
     ['jobs','id,job_number,scheduled_date,customer_name,description,address,postcode,house_number',function(rows){rows.forEach(function(j){if(j.job_number)ex.keys.jobs['n:'+String(j.job_number).toUpperCase()]=1;
-      if(j.scheduled_date&&(j.postcode||j.address))_wizNearAdd(ex.near.jobs,'j:'+j.scheduled_date+'|'+_wizNameKey(j.customer_name)+'|'+_impStr(j.postcode).toUpperCase().replace(/\s/g,'')+'|'+(_impStr(j.house_number).toLowerCase()||_wizHouseKey(j.address)),'');
+      if(j.scheduled_date&&(j.postcode||j.address))_wizNearAdd(ex.near.jobs,'j:'+j.scheduled_date+'|'+_wizNameKey(j.customer_name)+'|'+_impStr(j.postcode).toUpperCase().replace(/\s/g,'')+'|'+(_impStr(j.house_number).toLowerCase()||_wizHouseKey(j.address)),'',{t:'ex',num:j.job_number,cust:j.customer_name,date:j.scheduled_date,total:null,desc:j.description,addr:[j.address,j.postcode].filter(function(x){return x}).join(', ')});
       ex.keys.jobs['k:'+j.scheduled_date+'|'+_wizNameKey(j.customer_name)+'|'+_impStr(j.description).toLowerCase()]=1})}],
     ['invoices','id,invoice_number,customer_name,total,sent_date,description,site_address,site_postcode',function(rows){rows.forEach(function(i){if(i.invoice_number){ex.keys.invoices['n:'+String(i.invoice_number).toUpperCase()]=1;ex.inv['n:'+String(i.invoice_number).toUpperCase()]=i.id}
       ex.invById[i.id]={site_address:i.site_address||'',site_postcode:i.site_postcode||''};
       var idk=i.sent_date?String(i.sent_date).substring(0,10):null,inm=_wizNameKey(i.customer_name),itt=Number(i.total)||0,ipc=_impStr(i.site_postcode).toUpperCase().replace(/\s/g,'');
-      if(idk&&inm){_wizNearAdd(ex.near.invoices,'c:'+inm+'|'+idk+'|'+itt+'|'+_wizDescKey(i.description),ipc);_wizNearAdd(ex.near.invoices,'d:'+inm+'|'+idk+'|'+itt,ipc)}
+      var iref={t:'ex',num:i.invoice_number,cust:i.customer_name,date:idk,total:itt,desc:i.description,addr:[i.site_address,i.site_postcode].filter(function(x){return x}).join(', ')};
+      if(idk&&inm){_wizNearAdd(ex.near.invoices,'c:'+inm+'|'+idk+'|'+itt+'|'+_wizDescKey(i.description),ipc,iref);_wizNearAdd(ex.near.invoices,'d:'+inm+'|'+idk+'|'+itt,ipc,iref)}
       ex.keys.invoices['k:'+_wizNameKey(i.customer_name)+'|'+(i.sent_date?String(i.sent_date).substring(0,10):null)+'|'+(Number(i.total)||0)]=1})}],
     ['cp12_certificates','id,certificate_number,property_address,issue_date',function(rows){rows.forEach(function(c){if(c.certificate_number)ex.keys.certificates['n:'+String(c.certificate_number).toUpperCase()]=1;
       ex.keys.certificates['k:'+_impStr(c.property_address).toLowerCase().replace(/\s+/g,' ')+'|'+(c.issue_date||null)]=1})}],
@@ -11510,9 +11511,9 @@ function _wizValidateAll(){
         if(v.s==='dup')v.r=o.r.concat([v.dupOf==='existing'?'dup_existing':'dup_file']);
         else{v.s=o.r.length?'warn':'ok';o.keys.forEach(function(key){if(key.indexOf('n0:')!==0)sk[key]=1});
           if(o.flagPossible){v.near=true;v.s='warn'}
-          if(o.near&&nearSeen){for(var nk2=0;nk2<o.near.length;nk2++){if(_wizNearHit(nearEx,o.near[nk2],o.pc)||_wizNearHit(nearSeen,o.near[nk2],o.pc)){v.near=true;break}}
+          if(o.near&&nearSeen){for(var nk2=0;nk2<o.near.length;nk2++){var hw=_wizNearHit(nearEx,o.near[nk2],o.pc)||_wizNearHit(nearSeen,o.near[nk2],o.pc);if(hw){v.near=true;v.nearWith=hw===true?null:hw;break}}
             if(v.near){v.r=v.r.concat(['possible_dup']);v.s='warn'}
-            o.near.forEach(function(key){_wizNearAdd(nearSeen,key,o.pc)})}}
+            o.near.forEach(function(key){_wizNearAdd(nearSeen,key,o.pc,{t:'file',ix:ix})})}}
         if(f.type==='customers'&&o.cname){var nk=_wizNameKey(o.cname);if(nk&&!known[nk])known[nk]=o.cname}
       }
       rv.push(v);
@@ -11587,7 +11588,7 @@ function wizGoReview(){
     if(ready[i].ai&&ready[i].ai.status==='loading'){toast('warning','Moti is still checking '+ready[i].name+' — one moment');return}}
   if(!currentUser||!sb){toast('error','Please sign in first');return}
   if(!wiz.batchId)wiz.batchId=genUUID();
-  wiz.step='review';wiz.reviewLoading=true;wiz.reviewError='';wiz.edit=null;render();
+  wiz.step='review';wiz.reviewLoading=true;wiz.reviewError='';wiz.edit=null;wiz.reportOk=false;wiz.repDupShown=10;render();
   _wizLoadExisting(function(err,ex){
     wiz.reviewLoading=false;
     if(err){console.log('Review load error:',err);wiz.reviewError='Could not check your existing records ('+(err.message||'connection problem')+').';render();return}
@@ -11701,7 +11702,6 @@ function _wizRvCard(f){
   if((f.type==='invoices'||f.type==='jobs')&&c.nearIn)line+=' · '+c.nearIn.toLocaleString()+' flagged ⚠️ possible duplicates';
   h+='<div style="margin-top:10px;padding:10px 12px;background:var(--bg);border-radius:8px"><div class="fw-700 text-sm">📊 Will import: '+line+'</div>'+
     (f.type!=='customers'?'<div class="text-sm text-muted" style="margin-top:2px">Does this match your old system? If not, ask Moti above or go back and check the columns.</div>':'')+'</div>';
-  h+=_wizMoneyCard(f);
   if(c.dup){
     var mode=f.dupMode||'skip';
     var opts=[['skip','Skip them']];if(f.type==='customers')opts.push(['fill','Fill in missing details']);if(f.type==='invoices')opts.push(['fill','Skip, but add missing property addresses']);opts.push(['import','Import anyway']);
@@ -11730,16 +11730,160 @@ function _wizRvCard(f){
   if(f.rvOpen)h+=_wizRvTable(f);
   return h+'</div>';
 }
+// ===== R: "Before you import" report — what the files are, where every column goes, the money, duplicates side by side, anything odd =====
+var WIZ_FIELD_LABEL={name:'Name',email:'Email',phone:'Phone',address:'Address',postcode:'Postcode',company:'Company',date:'Date',customer:'Customer',type:'Job type',
+  description:'Description',price:'Price',status:'Status / paid',time:'Time',ref:'Job number',number:'Invoice number',dueDate:'Due date',total:'Amount / total',vat:'VAT',
+  items:'Line description',certNumber:'Certificate number',certType:'Certificate type',recipientName:'Recipient',recipientEmail:'Recipient email',landlord:'Landlord',tenant:'Tenant',
+  prop:'Property',expiry:'Expiry date',result:'Result',engineerName:'Original engineer',gasSafe:'Gas Safe number',recipientType:'Recipient type',amount:'Amount',category:'Category',vendor:'Supplier'};
+function _wizFieldLabel(fd,type){if(type==='invoices'&&fd==='address')return 'Property address';if(type==='invoices'&&fd==='postcode')return 'Property postcode';return WIZ_FIELD_LABEL[fd]||fd}
+var WIZ_DUP_REASONS={dup_existing:1,dup_file:1,possible_dup:1,number_reused:1,line_twice:1};
+// every flagged row, with what it looks like (kinds 1–3)
+function _wizDupItems(){
+  var items=[];
+  _wizReadyFiles().filter(function(f){return f.rv&&(f.type==='invoices'||f.type==='jobs')}).forEach(function(f){
+    f.rv.forEach(function(v,ix){
+      var row=f.rows[ix];if(!row)return;
+      if(row.__twice)items.push({f:f,ix:ix,kind:'twice'});
+      if(v.near)items.push({f:f,ix:ix,kind:row.__reused?'reused':'near'});
+    });
+  });
+  return items;
+}
+function _wizSide(f,ix){
+  var o=_wizRow(f,f.rows[ix],ix),rec=o.rec||{},row=f.rows[ix];
+  var src=row.__src?(row.__src.length>1?'rows '+row.__src[0]+'–'+row.__src[row.__src.length-1]:'row '+row.__src[0]):'row '+(ix+2);
+  if(f.type==='jobs')return {head:'In your file ('+src+')',number:rec.job_number,customer:rec.customer_name,date:rec.scheduled_date,total:rec.price,desc:rec.description,addr:[rec.address,rec.postcode].filter(function(x){return x}).join(', ')};
+  return {head:'In your file ('+src+')',number:(rec.meta&&rec.meta.originalNumber)||rec.invoice_number,customer:rec.customer_name,date:rec.sent_date?String(rec.sent_date).substring(0,10):'',total:rec.total,desc:rec.description,addr:[rec.site_address,rec.site_postcode].filter(function(x){return x}).join(', ')};
+}
+function _wizOther(f,ix){
+  var v=f.rv[ix],w=v.nearWith,row=f.rows[ix];
+  if(row.__reused){ // the first invoice that uses the same number
+    for(var j=0;j<f.rows.length;j++){if(j!==ix&&f.rows[j].__reusedFirst&&_impStr(f.rows[j][f.mapping.number])===row.__origNum)return _wizSide(f,j)}
+    return null;
+  }
+  if(!w)return null;
+  if(w.t==='file'){var s=_wizSide(f,w.ix);s.head='Also in your file ('+s.head.replace('In your file (','');return s}
+  return {head:'Already in HomeLinq'+(w.num?' ('+w.num+')':''),number:w.num,customer:w.cust,date:w.date,total:w.total,desc:w.desc,addr:w.addr};
+}
+function _wizCompare(a,b){
+  var F=[['number','Number'],['customer','Customer'],['date','Date'],['total','Total'],['desc','Description'],['addr','Property']];
+  var val=function(x,k){var v=x[k];if(v===null||v===undefined||v==='')return '';if(k==='total')return '£'+Number(v).toFixed(2);if(k==='date'){var p=String(v).substring(0,10).split('-');return p.length===3?p[2]+'/'+p[1]+'/'+p[0]:v}return String(v)};
+  var h='<div class="table-wrap"><table style="width:100%;font-size:12px"><thead><tr><th style="width:90px"></th><th>'+esc(a.head)+'</th><th>'+esc(b.head)+'</th></tr></thead><tbody>';
+  F.forEach(function(fk){var x=val(a,fk[0]),y=val(b,fk[0]),diff=_wizNormCell(x)!==_wizNormCell(y);
+    h+='<tr><td class="fw-700">'+fk[1]+'</td><td style="'+(diff?'background:#FEF3C7;font-weight:700':'color:var(--text-muted)')+'">'+(x?esc(x):'—')+'</td><td style="'+(diff?'background:#FEF3C7;font-weight:700':'color:var(--text-muted)')+'">'+(y?esc(y):'—')+'</td></tr>'});
+  return h+'</tbody></table></div>';
+}
+function wizDupDecide(fid,ix,what){
+  var f=_wizFile(fid);if(!f)return;if(!f.rowSel)f.rowSel={};if(!f.nearOk)f.nearOk={};
+  if(what==='out'){f.rowSel[ix]=false;delete f.nearOk[ix]}
+  else if(what==='ok'){delete f.rowSel[ix];f.nearOk[ix]=true}
+  else{delete f.rowSel[ix];delete f.nearOk[ix]}
+  _wizRecount(f);render();
+}
+function _wizDupCard(it){
+  var f=it.f,ix=it.ix,row=f.rows[ix],inc=_wizIncluded(f,ix),okd=f.nearOk&&f.nearOk[ix],me=_wizSide(f,ix);
+  var title=it.kind==='twice'?'🔂 A line appears twice on this invoice':it.kind==='reused'?'🔢 The same invoice number is used for two different invoices':'🔁 Looks like the same '+(f.type==='jobs'?'job':'invoice')+' twice';
+  var h='<div style="border:1px solid var(--border);border-radius:8px;padding:10px;margin-top:8px"><div class="fw-700 text-sm mb-8">'+title+'</div>';
+  if(it.kind==='twice'){
+    var seen={},ls=(row.__lines||[]).map(function(l){var k=_wizNormCell(l.desc)+'|'+l.amount;var rep=seen[k];seen[k]=1;return '<tr'+(rep?' style="background:#FEF3C7;font-weight:700"':'')+'><td>row '+l.row+'</td><td>'+esc(l.desc)+'</td><td style="text-align:right">£'+Number(l.amount).toFixed(2)+'</td></tr>'}).join('');
+    h+='<div class="text-sm mb-8">Invoice '+esc(me.number||'')+' · '+esc(me.customer||'')+' · '+me.head.replace('In your file ','')+'</div><div class="table-wrap"><table style="width:100%;font-size:12px"><tbody>'+ls+'</tbody></table></div>'+
+      '<div class="text-sm text-muted mt-8">Both lines are imported (they count in the total). If one was entered by mistake, edit the invoice after importing.</div>';
+    return h+'</div>';
+  }
+  var other=_wizOther(f,ix);
+  h+=other?_wizCompare(me,other):'<div class="text-sm">'+esc(me.head)+'</div>';
+  var b=function(w,l,on){return '<button class="btn '+(on?'btn-primary':'btn-secondary')+' btn-sm" onclick="wizDupDecide('+f.id+','+ix+',\''+w+'\')">'+l+'</button>'};
+  h+='<div class="flex gap-8 mt-8" style="flex-wrap:wrap">'+b('flag','⚠️ Import and check later in Tidy up',inc&&!okd)+b('ok','✅ Not a duplicate — import',inc&&okd)+b('out','Leave this one out',!inc)+'</div>';
+  return h+'</div>';
+}
+function wizReportToggle(k){wiz.rep=wiz.rep||{};wiz.rep[k]=!wiz.rep[k];render()}
+function wizReportOk(el){wiz.reportOk=!!el.checked;render()}
+function _wizReport(){
+  var files=_wizReadyFiles().filter(function(f){return f.rvStat});if(!files.length)return '';
+  var R=wiz.rep||{},sec=function(k,t,body,open){var o=R[k]===undefined?open:R[k];return '<div style="border-top:1px solid var(--border);padding:10px 0"><div class="flex-between" style="cursor:pointer" onclick="wizReportToggle(\''+k+'\')"><div class="fw-800 text-sm">'+t+'</div><span class="text-muted">'+(o?'▾':'▸')+'</span></div>'+(o?'<div class="mt-8">'+body+'</div>':'')+'</div>'};
+  var h='<div class="card mb-16" style="border-color:rgba(13,148,136,.35)"><div class="flex-between" style="gap:8px;flex-wrap:wrap"><div class="fw-800">📋 Before you import — what Moti found</div><button class="btn btn-secondary btn-sm" onclick="wizReportPdf()">⬇️ Report (PDF)</button></div>'+
+    '<div class="text-sm text-muted mb-8">Nothing is saved yet. Read this, ask Moti about anything that doesn\'t look right, then tick the box at the bottom.</div>';
+  // 1. what the files are
+  var what=files.map(function(f){var s=f.rvStat,c=s.c,t=s.tot,sw=(f.ai&&f.ai.software&&f.ai.software!=='unknown')?f.ai.software:'';
+    var line='<strong>'+esc(f.name)+'</strong> — '+IMPORT_TYPES[f.type].label.toLowerCase()+(sw?' from '+esc(sw):'')+': ';
+    if(f.type==='invoices'&&f.layout==='lines')line+=(f.rawRows||f.rows).length.toLocaleString()+' rows (one row per invoice line) → '+f.rows.length.toLocaleString()+' invoices';
+    else line+=(f.rawRows||f.rows).length.toLocaleString()+' rows';
+    line+=' · '+c.included.toLocaleString()+' to import'+(c.fill?' · '+c.fill.toLocaleString()+' to update':'')+(c.dup?' · '+c.dup.toLocaleString()+' already there/duplicates':'')+(c.bad?' · '+c.bad.toLocaleString()+' can\'t import':'');
+    if(t.from)line+=' · '+_wizUK(t.from)+' → '+_wizUK(t.to);
+    if(f.type!=='customers'&&(s.matched||Object.keys(s.unmatched).length))line+=' · '+s.matched.toLocaleString()+' linked to a customer'+(Object.keys(s.unmatched).length?', '+Object.keys(s.unmatched).length+' new customer names':'');
+    return '<div class="text-sm" style="margin-bottom:4px">'+line+'</div>'}).join('');
+  h+=sec('what','1 · What\'s in your files',what,true);
+  // 2. where every column goes
+  var cols=files.map(function(f){var used={},rows=[];Object.keys(f.mapping).forEach(function(fd){if(f.mapping[fd])used[f.mapping[fd]]=fd});
+    (f.headers||[]).forEach(function(hd){rows.push('<tr><td>'+esc(hd)+'</td><td>'+(used[hd]?'→ '+_wizFieldLabel(used[hd],f.type):'<span class="text-muted">not used yet — kept as extra details in a coming update</span>')+'</td></tr>')});
+    var n=(f.headers||[]).filter(function(x){return !used[x]}).length;
+    return '<div class="text-sm fw-700 mt-8">'+esc(f.name)+(n?' <span class="text-muted" style="font-weight:400">('+n+' column'+(n>1?'s':'')+' not used)</span>':'')+'</div><div class="table-wrap"><table style="width:100%;font-size:12px"><tbody>'+rows.join('')+'</tbody></table></div>'}).join('');
+  h+=sec('cols','2 · Where every column goes',cols,false);
+  // 3. money
+  var money=files.filter(function(f){return f.type==='invoices'}).map(function(f){return '<div class="text-sm fw-700">'+esc(f.name)+'</div>'+_wizMoneyCard(f)}).join('');
+  if(money)h+=sec('money','3 · Money check',money,true);
+  // 4. duplicates side by side
+  var items=_wizDupItems();
+  var dup='';
+  if(!items.length)dup='<div class="text-sm">✨ Nothing looks like a duplicate.</div>';
+  else{var shown=wiz.repDupShown||10;
+    var kinds={near:0,reused:0,twice:0};items.forEach(function(i){kinds[i.kind]++});
+    dup='<div class="text-sm">'+(kinds.near?'🔁 '+kinds.near+' look like the same record twice · ':'')+(kinds.reused?'🔢 '+kinds.reused+' invoice number'+(kinds.reused>1?'s':'')+' used twice · ':'')+(kinds.twice?'🔂 '+kinds.twice+' invoice'+(kinds.twice>1?'s':'')+' with a line repeated':'')+'</div>'+
+      '<div class="text-sm text-muted">Highlighted rows are where they differ. By default they\'re imported and flagged ⚠️ so you can decide later in 🧹 Tidy up — they count in your books until you do.</div>'+
+      items.slice(0,shown).map(_wizDupCard).join('')+
+      (items.length>shown?'<div class="mt-8"><button class="btn btn-secondary btn-sm" onclick="wiz.repDupShown=(wiz.repDupShown||10)+20;render()">Show more ('+(items.length-shown)+' left)</button></div>':'');}
+  h+=sec('dups','4 · Possible duplicates, side by side ('+items.length+')',dup,items.length>0&&items.length<=30);
+  // 5. anything odd
+  var odd={};files.forEach(function(f){Object.keys(f.rvStat.reasons).forEach(function(k){if(!WIZ_DUP_REASONS[k])odd[k]=(odd[k]||0)+f.rvStat.reasons[k]})});
+  var ok2=Object.keys(odd).sort(function(a,b){return odd[b]-odd[a]});
+  var near=0;files.forEach(function(f){near+=(f.rvStat.near||[]).length});
+  var oddH=(ok2.length?ok2.map(function(k){return '<div class="text-sm">'+(WIZ_BAD[k]?'❌ ':'⚠️ ')+esc(WIZ_REASON[k]||k)+' — <strong>'+odd[k].toLocaleString()+'</strong></div>'}).join(''):'<div class="text-sm">✨ Nothing odd.</div>')+
+    (near?'<div class="text-sm">👥 '+near+' customer name'+(near>1?'s look':' looks')+' like one you already have (e.g. "J Smith" and "John Smith") — see the file below.</div>':'')+
+    (ok2.length?'<div class="text-sm text-muted mt-8">Open a file below and choose "Problems only" to see these rows.</div>':'');
+  h+=sec('odd','5 · Anything odd',oddH,ok2.length>0&&ok2.length<=6);
+  var needPaid=files.filter(function(f){return _wizNeedsPaid(f)&&!f.paidMode});
+  h+='<div style="border-top:1px solid var(--border);padding-top:10px">'+(needPaid.length?'<div class="text-sm" style="color:var(--danger);margin-bottom:6px">Answer "💷 Were these invoices paid?" for '+needPaid.map(function(f){return esc(f.name)}).join(', ')+' (below) first.</div>':'')+
+    '<label class="text-sm fw-700" style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" '+(wiz.reportOk?'checked':'')+' onchange="wizReportOk(this)"> I\'ve read this report and it matches my old system</label></div></div>';
+  return h;
+}
+function wizReportPdf(){
+  if(typeof window.jspdf==='undefined'){toast('error','PDF library still loading — try again in a moment');return}
+  var files=_wizReadyFiles().filter(function(f){return f.rvStat}),doc=new window.jspdf.jsPDF({unit:'mm',format:'a4'}),y=16;
+  doc.setFontSize(15);doc.text('Import report — before importing',14,y);y+=6;doc.setFontSize(9);doc.setTextColor(100);
+  doc.text('Made '+new Date().toLocaleString('en-GB')+' with HomeLinq Pro. Nothing was saved when this report was made.',14,y);doc.setTextColor(0);y+=8;
+  files.forEach(function(f){var c=f.rvStat.c;
+    doc.setFontSize(11);doc.setFont(undefined,'bold');doc.text(f.name+' ('+IMPORT_TYPES[f.type].label+')',14,y);doc.setFont(undefined,'normal');y+=5;doc.setFontSize(9);
+    var l=(f.rawRows||f.rows).length+' rows'+(f.type==='invoices'&&f.layout==='lines'?' (one row per invoice line) → '+f.rows.length+' invoices':'')+' · '+c.included+' to import'+(c.fill?' · '+c.fill+' to update':'')+(c.dup?' · '+c.dup+' already there/duplicates':'')+(c.bad?' · '+c.bad+" can't import":'')+(c.near?' · '+c.near+' possible duplicates flagged':'');
+    doc.text(doc.splitTextToSize(l,180),14,y);y+=6;
+    if(f.type==='invoices'&&f.rvStat.years&&doc.autoTable){var ys=f.rvStat.years;
+      doc.autoTable({startY:y,head:[['Tax year','In your file','HomeLinq will record','Difference']],body:Object.keys(ys).sort().map(function(k){var d=Math.round((ys[k].file-ys[k].rec)*100)/100;return [k,'£'+ys[k].file.toFixed(2),'£'+ys[k].rec.toFixed(2),Math.abs(d)<0.005?'matches':'£'+d.toFixed(2)+' less']}),styles:{fontSize:8},headStyles:{fillColor:[13,148,136]},margin:{left:14,right:14}});
+      y=doc.lastAutoTable.finalY+6}
+    var cols=(f.headers||[]).map(function(hd){var fd=null;Object.keys(f.mapping).forEach(function(k){if(f.mapping[k]===hd)fd=k});return [hd,fd?_wizFieldLabel(fd,f.type):'not used']});
+    if(doc.autoTable&&cols.length){doc.autoTable({startY:y,head:[['Column in your file','Goes to']],body:cols,styles:{fontSize:8},headStyles:{fillColor:[100,116,139]},margin:{left:14,right:14}});y=doc.lastAutoTable.finalY+6}
+    if(y>260){doc.addPage();y=16}
+  });
+  var items=_wizDupItems();
+  if(items.length&&doc.autoTable){
+    doc.setFontSize(11);doc.setFont(undefined,'bold');doc.text('Possible duplicates ('+items.length+')',14,y);doc.setFont(undefined,'normal');y+=3;
+    doc.autoTable({startY:y,head:[['What','In your file','Looks like','Your decision']],styles:{fontSize:7.5},headStyles:{fillColor:[146,64,14]},margin:{left:14,right:14},
+      body:items.map(function(it){var a=_wizSide(it.f,it.ix),b=it.kind==='twice'?null:_wizOther(it.f,it.ix),s=function(x){return x?[x.head,(x.number||''),(x.customer||''),(x.date?String(x.date).substring(0,10):''),x.total!=null&&x.total!==''?'£'+Number(x.total).toFixed(2):'',(x.addr||'')].filter(function(q){return q}).join(' · '):''};
+        return [it.kind==='twice'?'Line repeated on invoice':it.kind==='reused'?'Number used twice':'Same record twice',s(a),it.kind==='twice'?'(see invoice lines)':s(b),'[ ] keep  [ ] duplicate']})});
+  }
+  doc.save('HomeLinq-import-report_'+localDateKey(new Date())+'.pdf');toast('success','Report downloaded');
+}
+
 function _wizRenderReview(){
   var h='<p class="text-sm text-muted mb-12">Every row has been checked against your existing records. Nothing is saved until you press Import.</p>';
   if(wiz.reviewLoading)return h+'<div style="text-align:center;padding:30px 0"><div style="font-size:36px">🔎</div><div class="fw-700 mt-8">Checking against your existing records…</div></div>';
   if(wiz.reviewError)return h+'<div style="padding:14px;background:var(--danger-light);border-radius:10px" class="text-sm">'+esc(wiz.reviewError)+'</div><div class="flex gap-8 mt-16"><button class="btn btn-primary" onclick="wizGoReview()">Try again</button><button class="btn btn-secondary" onclick="wiz.step=\'map\';render()">← Back</button></div>';
   h+=_wizChatPanel();
+  h+=_wizReport();
   var files=_wizReadyFiles().filter(function(f){return f.rvStat}),inc=0,fill=0;
   files.forEach(function(f){h+=_wizRvCard(f);inc+=f.rvStat.c.included;fill+=f.rvStat.c.fill});
   wiz.files.filter(function(f){return f.status==='ready'&&f.skipped}).forEach(function(f){h+='<div class="text-sm text-muted" style="margin-bottom:6px">⏭️ '+esc(f.name)+' — skipped</div>'});
   h+='<div class="text-sm text-muted mb-8">Imported in this order: customers → jobs → invoices → certificates → expenses. Imported invoices are never emailed or chased.</div>';
-  h+='<div class="flex gap-8 mt-8" style="flex-wrap:wrap"><button class="btn btn-primary" '+(inc+fill?'':'disabled')+' onclick="wizStartImport()">✅ Import '+inc.toLocaleString()+' records'+(fill?' + update '+fill.toLocaleString()+' customers':'')+'</button>'+
+  if(!wiz.reportOk)h+='<div class="text-sm" style="color:#92400E;margin-bottom:6px">Tick "I\'ve read this report" in 📋 Before you import (top) to import.</div>';
+  h+='<div class="flex gap-8 mt-8" style="flex-wrap:wrap"><button class="btn btn-primary" '+(inc+fill&&wiz.reportOk?'':'disabled')+' onclick="wizStartImport()">✅ Import '+inc.toLocaleString()+' records'+(fill?' + update '+fill.toLocaleString()+' customers':'')+'</button>'+
     '<button class="btn btn-secondary" onclick="wiz.step=\'map\';wiz.edit=null;render()">← Back to Check</button></div>';
   return h;
 }
@@ -11763,6 +11907,7 @@ function wizStartImport(){
   if(wiz.chat&&wiz.chat.busy){toast('warning','Moti is replying — one moment');return}
   var ready=_wizReadyFiles().filter(function(f){return f.rv});
   for(var pq=0;pq<ready.length;pq++){if(_wizNeedsPaid(ready[pq])&&!ready[pq].paidMode){toast('error',ready[pq].name+': say whether these invoices were paid (💷 above)');return}}
+  if(!wiz.reportOk){toast('error','Read the 📋 Before you import report and tick the box first');return}
   var total=0;ready.forEach(function(f){total+=f.rvStat.c.included+f.rvStat.c.fill});
   if(!total){toast('warning','Nothing to import — every row is left out');return}
   wiz.step='importing';wiz.results=[];wiz.fillsDone=[];wiz.progress={file:'',done:0,total:0};wiz.edit=null;wiz.paused=false;
@@ -11775,14 +11920,14 @@ function wizStartImport(){
     function nextFile(){
       if(idx>=ready.length){_wizFinish();return}
       var f=ready[idx++];var records=[],fills=[];
-      var r={name:f.name,type:f.type,rows:(f.rawRows||f.rows).length,invoices:f.type==='invoices'?f.rows.length:undefined,imported:0,updated:0,skipped:0,invalid:0,excluded:0,failed:0,flagged:0,error:'',failedRows:[]};f._result=r;wiz.results.push(r);
+      var r={name:f.name,type:f.type,rows:(f.rawRows||f.rows).length,invoices:f.type==='invoices'?f.rows.length:undefined,saved:{},expect:(function(){if(f.type!=='invoices'||!f.rvStat||!f.rvStat.years)return null;var o={};Object.keys(f.rvStat.years).forEach(function(k){o[k]=f.rvStat.years[k].rec});return o})(),imported:0,updated:0,skipped:0,invalid:0,excluded:0,failed:0,flagged:0,error:'',failedRows:[]};f._result=r;wiz.results.push(r);
       for(var ix=0;ix<f.rv.length;ix++){
         var v=f.rv[ix];
         if(v.s==='bad'){r.invalid++;continue}
         if(!_wizIncluded(f,ix)){if(v.s==='dup')r.skipped++;else r.excluded++;continue}
         var rec=_wizRow(f,f.rows[ix],ix).rec;
         if(_wizIsFill(f,ix)){fills.push({id:v.dupId,rec:rec,t:f.type});continue}
-        if(v.near&&(f.type==='invoices'||f.type==='jobs')){rec.dup_status='possible';r.flagged++}
+        if(v.near&&(f.type==='invoices'||f.type==='jobs')&&!(f.nearOk&&f.nearOk[ix])){rec.dup_status='possible';r.flagged++}
         rec.import_batch_id=wiz.batchId;rec._row=ix+2;records.push(rec);
       }
       wiz.progress={file:f.name,done:0,total:records.length+fills.length};
@@ -11796,7 +11941,7 @@ function wizStartImport(){
         (function attempt(){
           sb.from(IMPORT_TABLES[f.type]).insert(clean(ch)).then(function(res2){
             var e=res2.error;
-            if(!e){r.imported+=ch.length;tick(ch.length);if(++sent%5===0)_wizSaveProgress();nextChunk();return}
+            if(!e){r.imported+=ch.length;if(f.type==='invoices')ch.forEach(function(x){var yk=_wizTaxYear(x.sent_date?String(x.sent_date).substring(0,10):null);r.saved[yk]=Math.round(((r.saved[yk]||0)+Number(x.total||0))*100)/100});tick(ch.length);if(++sent%5===0)_wizSaveProgress();nextChunk();return}
             if(_wizIsNetErr(e)){
               ch._net=true;
               if(tries<3){tries++;setTimeout(attempt,2000*Math.pow(2,tries-1));return}
@@ -12258,7 +12403,7 @@ function renderWizard(){
       t.fields.forEach(function(fd){
         var req=t.required.indexOf(fd)!==-1;
         h+='<div style="display:flex;align-items:center;gap:8px;padding:5px 0;border-top:1px solid var(--border)">'+
-          '<div style="width:120px;font-size:12px;font-weight:700">'+fd+(req?' <span style="color:var(--danger)">*</span>':'')+'</div>'+
+          '<div style="width:120px;font-size:12px;font-weight:700">'+_wizFieldLabel(fd,f.type)+(req?' <span style="color:var(--danger)">*</span>':'')+'</div>'+
           '<select class="select" style="flex:1;padding:6px 10px;font-size:12px" onchange="wizSetMap('+f.id+',\''+fd+'\',this.value);render()"><option value="">— Skip —</option>'+
           f.headers.map(function(col){return '<option value="'+escAttr(col)+'"'+(f.mapping[fd]===col?' selected':'')+'>'+esc(col)+'</option>'}).join('')+'</select>'+
           '<div style="width:160px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(_wizSample(f,f.mapping[fd]))+'</div></div>';
@@ -12283,6 +12428,9 @@ function renderWizard(){
     h+='<div class="table-wrap"><table style="width:100%;font-size:13px"><thead><tr><th>File</th><th>Type</th><th>Imported</th><th>Updated</th><th>Duplicates skipped</th><th>Couldn\'t import</th><th>Left out</th><th>Failed</th></tr></thead><tbody>'+
       wiz.results.map(function(r){return '<tr><td>'+esc(r.name)+'</td><td>'+IMPORT_TYPES[r.type].label+'</td><td class="fw-700">'+r.imported+'</td><td>'+(r.updated||0)+'</td><td>'+r.skipped+'</td><td>'+r.invalid+'</td><td>'+(r.excluded||0)+'</td><td style="color:'+(r.failed?'var(--danger)':'inherit')+'">'+r.failed+(r.error?' <span title="'+escAttr(r.error)+'">ⓘ</span>':'')+'</td></tr>'}).join('')+
       '</tbody></table></div>';
+    wiz.results.forEach(function(r){if(!r.expect)return;var ks={};Object.keys(r.expect).forEach(function(k){ks[k]=1});Object.keys(r.saved||{}).forEach(function(k){ks[k]=1});var kk=Object.keys(ks).sort(),allOk=true;
+      var rowsH=kk.map(function(k){var e=r.expect[k]||0,sv=(r.saved||{})[k]||0,okk=Math.abs(e-sv)<0.005;if(!okk)allOk=false;return '<tr><td>'+k+'</td><td style="text-align:right">£'+e.toFixed(2)+'</td><td style="text-align:right;font-weight:700">£'+sv.toFixed(2)+'</td><td>'+(okk?'<span style="color:var(--success)">✓</span>':'<span style="color:var(--danger)">£'+(e-sv).toFixed(2)+' not saved — see failed rows</span>')+'</td></tr>'}).join('');
+      h+='<div style="margin-top:12px;padding:10px 12px;border:1px solid var(--border);border-radius:10px" class="text-sm"><div class="fw-700">🧮 '+esc(r.name)+' — saved, by tax year '+(allOk?'<span style="color:var(--success)">✓ everything the report promised was saved</span>':'')+'</div><div class="table-wrap" style="margin-top:6px"><table style="width:100%;font-size:12px"><thead><tr><th>Tax year</th><th style="text-align:right">Report said</th><th style="text-align:right">Saved</th><th></th></tr></thead><tbody>'+rowsH+'</tbody></table></div></div>'});
     var flg=0;wiz.results.forEach(function(r){flg+=r.flagged||0});
     if(flg)h+='<div style="margin-top:12px;padding:10px 12px;background:var(--warning-light);border-radius:10px" class="text-sm"><div class="fw-700">⚠️ '+flg.toLocaleString()+' possible duplicate'+(flg>1?'s':'')+' flagged</div>They look like records already in HomeLinq or earlier in your file. Compare them side by side and decide which to keep.<div class="mt-8"><button class="btn btn-primary btn-sm" onclick="closeImportWizard();tidy.kind=\'invoices\';tidy.view=\'groups\';tidy.data=null;go(\'tidy\')">🧹 Open Tidy up</button></div></div>';
     var fr=[];wiz.results.forEach(function(r){(r.failedRows||[]).forEach(function(x){fr.push(r.name+' — row '+x.row+': '+x.error)})});
